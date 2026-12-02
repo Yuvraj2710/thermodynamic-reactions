@@ -10,10 +10,21 @@ import numpy as np
 R = 8.314462618  # J/(mol·K)
 
 
+ENTHALPY_STEP = 1e-5  # relative temperature step for d ln K / dT by differences
+
+
 class EquilibriumConstantBase(ABC):
     @abstractmethod
     def K(self, T: float) -> float:
         """Dimensionless equilibrium constant at temperature T [K]."""
+
+    def reaction_enthalpy(self, T: float) -> float:
+        """Standard reaction enthalpy ΔrH°(T) = R T² d ln K / dT [J/mol].
+
+        Differenced from K here; the closed forms override it exactly.
+        """
+        h = ENTHALPY_STEP * T
+        return R * T**2 * (np.log(self.K(T + h)) - np.log(self.K(T - h))) / (2.0 * h)
 
 
 class EquilibriumConstant(EquilibriumConstantBase):
@@ -24,6 +35,9 @@ class EquilibriumConstant(EquilibriumConstantBase):
 
     def K(self, T: float) -> float:
         return self._K
+
+    def reaction_enthalpy(self, T: float) -> float:
+        return 0.0
 
 
 class EquilibriumConstantVantHoff(EquilibriumConstantBase):
@@ -42,6 +56,9 @@ class EquilibriumConstantVantHoff(EquilibriumConstantBase):
 
     def K(self, T: float) -> float:
         return np.exp(-self.dH / (R * T) + self.dS / R)
+
+    def reaction_enthalpy(self, T: float) -> float:
+        return self.dH
 
 
 class EquilibriumConstantVantHoffCp(EquilibriumConstantBase):
@@ -67,6 +84,9 @@ class EquilibriumConstantVantHoffCp(EquilibriumConstantBase):
         dH_T = self.dH_ref + self.dCp * (T - self.T_ref)
         dS_T = self.dS_ref + self.dCp * np.log(T / self.T_ref)
         return np.exp(-dH_T / (R * T) + dS_T / R)
+
+    def reaction_enthalpy(self, T: float) -> float:
+        return self.dH_ref + self.dCp * (T - self.T_ref)
 
 
 class EquilibriumConstantCustom(EquilibriumConstantBase):
@@ -109,6 +129,9 @@ class EquilibriumConstantPolynomial(EquilibriumConstantBase):
     def K(self, T: float) -> float:
         ln_K = np.polyval(self.coeffs[::-1], T)
         return np.exp(ln_K)
+
+    def reaction_enthalpy(self, T: float) -> float:
+        return R * T**2 * np.polyval(np.polyder(self.coeffs[::-1]), T)
 
 
 def pKa(

@@ -84,6 +84,36 @@ Kinetic and equilibrium reactions can share a model. `simulate` integrates the k
 ones and holds every equilibrium reaction as a constraint at each time, so its
 composition follows `K(T(t))` with no lag at all.
 
+## Energy balance
+
+Instead of prescribing the temperature, let the reactions set it. Passing
+`solvent_composition` makes temperature a state of an adiabatic batch, following
+`ρCp(t) dT/dt = -Σ ΔrH_j(T) φ_j`:
+
+```python
+water = rx.Component("water", species=[
+    rx.Solvent("water", molar_mass=0.018, density=1000.0, heat_capacity=75.3)])
+model = rx.ReactionModel(
+    components=[rx.Component("A"), rx.Component("B"), water],
+    reactions=[rx.ThermodynamicReaction(
+        "A <-> B", mode="kinetic",
+        equilibrium_constant=rx.EquilibriumConstantVantHoff(dH=-20e3, dS=-50.0),
+        rate_constant=rx.RateConstantArrhenius(A=1e10, Ea=40e3),
+    )],
+)
+
+result = rx.simulate(model, c0={"A": 1000.0}, t_span=(0.0, 5.0), T=298.15,
+                     solvent_composition={"water": 1.0})
+result["T"][-1]   # 302.327 K
+```
+
+Each reaction supplies its `reaction_enthalpy`: from `K(T)` for a thermodynamic
+reaction, from the temperature dependence of `kf/kr` for mass action, or as
+`enthalpy=` for a rate law. The heat capacity comes from the solvent volume fractions,
+which may be callables `x(t)`, so a solvent gradient changes it as it runs. Every
+`simulate` result reports its temperature in `result["T"]`. Equilibrium-mode
+reactions are not part of the energy balance yet.
+
 ## Non-ideality
 
 An activity model plus an ionic strength model make the apparent equilibrium
@@ -180,7 +210,7 @@ reactions are added.
 
 ## Validation
 
-195 tests, including the reference cases:
+220 tests, including the reference cases:
 
 - `K = 4` with 1000 mol/m³ of A gives exactly 200/800
 - Davies `gamma(H+)` at `I = 150 mM`, 25 °C is 0.7600
@@ -191,6 +221,8 @@ reactions are added.
 - conserved moieties from the null space match the expected mass balances
 - the analytic `ReactionModel.jacobian` matches finite differences of the residual to
   about 1e-9, activity coupling included
+- the documented adiabatic run heats from 298.150 K to 302.327 K with c_B reaching
+  873.74 mol/m³, and holds `ρCp·T + ΔH·c_B` constant to about 1e-15
 
 The C++ model is checked separately against the solver's own machinery: bit-identical to
 its `MASS_ACTION_LAW` model in the ideal limit with `c_ref = 1`, analytic Jacobian matching

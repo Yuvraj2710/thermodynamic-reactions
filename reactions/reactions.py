@@ -11,7 +11,7 @@ from scipy.linalg import null_space
 
 from .activity import ActivityCoefficientBase, ActivityCoefficientIdeal
 from .core import AuxiliaryState, Component, State
-from .equilibrium import EquilibriumConstantBase
+from .equilibrium import ENTHALPY_STEP, EquilibriumConstantBase, R
 from .ionic_strength import IonicStrengthBase, IonicStrengthIdeal
 from .rate_constants import RateConstantBase
 from .rate_laws import RateBase
@@ -71,6 +71,14 @@ class ReactionBase(ABC):
         """d(equilibrium_residual)/dc_k for every species, or None to difference it."""
         return None
 
+    def reaction_enthalpy(self, T: float) -> Optional[float]:
+        """Standard reaction enthalpy ΔrH°(T) [J/mol] for the energy balance.
+
+        None when the reaction carries no thermodynamic information and was
+        given no enthalpy.
+        """
+        return getattr(self, "_enthalpy", None)
+
     def bind_species(self, species_names: list[str]) -> None:
         """Re-express this reaction's vectors on a global species ordering.
 
@@ -121,8 +129,11 @@ class MassActionReaction(ReactionBase):
         exponent_fwd: Optional[np.ndarray] = None,
         exponent_bwd: Optional[np.ndarray] = None,
         species_order: Optional[list[str]] = None,
+        enthalpy: Optional[float] = None,
     ):
         from .rate_constants import RateConstantFixed
+
+        self._enthalpy = enthalpy
 
         self.stoichiometry_str = stoichiometry
         parsed = parse_reaction(stoichiometry, species_order)
@@ -159,6 +170,20 @@ class MassActionReaction(ReactionBase):
 
     def is_inert(self, T: float) -> bool:
         return self._kf.kf(T) == 0.0 and self._kr.kf(T) == 0.0
+
+    def reaction_enthalpy(self, T: float) -> Optional[float]:
+        """The given enthalpy, or R T² d ln(kf/kr) / dT for a reversible reaction.
+
+        kf/kr plays the part of K, so Arrhenius constants give Ea_f - Ea_r.
+        """
+        if self._enthalpy is not None:
+            return self._enthalpy
+        h = ENTHALPY_STEP * T
+        rates = [(self._kf.kf(t), self._kr.kf(t)) for t in (T + h, T - h)]
+        if any(kf <= 0.0 or kr <= 0.0 for kf, kr in rates):
+            return None
+        (kf_up, kr_up), (kf_down, kr_down) = rates
+        return R * T**2 * (np.log(kf_up / kr_up) - np.log(kf_down / kr_down)) / (2.0 * h)
 
     def flux_gradient(
         self, state: State, aux: AuxiliaryState, T: float, dlngamma_dc: np.ndarray
@@ -246,6 +271,9 @@ class ThermodynamicReaction(ReactionBase):
     def is_inert(self, T: float) -> bool:
         return self.mode == "kinetic" and self._kf.kf(T) == 0.0
 
+    def reaction_enthalpy(self, T: float) -> float:
+        return self._K.reaction_enthalpy(T)
+
     def flux_gradient(
         self, state: State, aux: AuxiliaryState, T: float, dlngamma_dc: np.ndarray
     ) -> np.ndarray:
@@ -288,10 +316,12 @@ class EnzymaticReaction(ReactionBase):
         stoichiometry: str,
         rate: RateBase,
         species_order: Optional[list[str]] = None,
+        enthalpy: Optional[float] = None,
     ):
         self.stoichiometry_str = stoichiometry
         self.mode = "kinetic"
         self._rate = rate
+        self._enthalpy = enthalpy  # J/mol, used only by the energy balance
 
         # The rate law sets the flux, so either arrow reads the same: '->' only
         # records that the reaction runs one way.
@@ -342,6 +372,7 @@ class CustomReaction(ReactionBase):
         rate: RateBase,
         mode: str = "kinetic",
         species_order: Optional[list[str]] = None,
+        enthalpy: Optional[float] = None,
     ):
         if mode not in ("kinetic", "equil"):
             raise ValueError(f"mode must be 'kinetic' or 'equil', got {mode!r}")
@@ -349,6 +380,7 @@ class CustomReaction(ReactionBase):
         self.stoichiometry_str = stoichiometry
         self.mode = mode
         self._rate = rate
+        self._enthalpy = enthalpy  # J/mol, used only by the energy balance
 
         parsed = parse_reaction(stoichiometry, species_order)
         self.reversible = parsed.reversible
@@ -432,6 +464,7 @@ class ReactionModel:
     def _build_species_map(self):
         """Build the flat species list and index map from components."""
         self.species_names: list[str] = []
+        self.species: list = []
         self.charges: np.ndarray
         self.c_refs: np.ndarray
 
@@ -440,6 +473,7 @@ class ReactionModel:
 
         for comp in self.components:
             for sp in comp.species:
+                self.species.append(sp)
                 self.species_names.append(sp.name)
                 charges_list.append(sp.charge)
                 c_refs_list.append(sp.c_ref)
@@ -455,6 +489,23 @@ class ReactionModel:
             self.S = np.column_stack([rxn.stoichiometry_vec for rxn in self.reactions])
         else:
             self.S = np.zeros((self.n_species, 0), dtype=float)
+
+    def volumetric_heat_capacity(self, c: np.ndarray) -> float:
+        """ρC_p = Σ_k c_k C_p,k [J/(m³·K)] over the species with a heat capacity.
+
+        A species counts when its molar mass, density and heat capacity are all
+        set, which in practice means the solvents: dilute solutes are neglected.
+        """
+        c = np.asarray(c, dtype=float)
+        counted = [k for k, sp in enumerate(self.species)
+                   if all(getattr(sp, attr, None) is not None
+                          for attr in ("molar_mass", "density", "heat_capacity"))]
+        if not counted:
+            raise ValueError(
+                "No species has a molar mass, density and heat capacity, so there is "
+                "no heat capacity to compute. Give a solvent a heat_capacity [J/(mol K)]."
+            )
+        return float(sum(c[k] * self.species[k].heat_capacity for k in counted))
 
     def make_state(self, c: Union[dict[str, float], np.ndarray], T: Optional[float] = None) -> State:
         """Create a State from a concentration dict or array."""
