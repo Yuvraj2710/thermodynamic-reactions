@@ -54,6 +54,10 @@ rx.solve_equilibrium(model, c0={"A": 1000.0, "B": 0.0})
 which is the right description for a proton transfer next to a transport timescale and
 avoids forcing the integrator through a stiff relaxation.
 
+`solve_equilibrium` also takes kinetic reactions and finds where their net flux vanishes,
+the state a closed system relaxes to. A reaction with no such state, irreversible or
+saturating, raises instead of being skipped.
+
 ## Kinetics with temperature dependence
 
 `K(T)` follows van't Hoff and `k_f(T)` follows Arrhenius; the backward constant is derived
@@ -176,7 +180,7 @@ reactions are added.
 
 ## Validation
 
-150 tests, including the reference cases:
+157 tests, including the reference cases:
 
 - `K = 4` with 1000 mol/m³ of A gives exactly 200/800
 - Davies `gamma(H+)` at `I = 150 mM`, 25 °C is 0.7600
