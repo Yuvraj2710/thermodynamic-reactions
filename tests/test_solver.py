@@ -8,7 +8,7 @@ from reactions.core import AuxiliaryState, State
 from reactions.ionic_strength import IonicStrengthBackground, IonicStrengthFixed
 from reactions.rate_constants import RateConstantFixed
 from reactions.reactions import ReactionModel, ThermodynamicReaction
-from reactions.solver import simulate, solve_equilibrium
+from reactions.solver import ConvergenceError, simulate, solve_equilibrium
 
 
 @pytest.fixture
@@ -172,6 +172,27 @@ def test_missing_species_default_to_trace_amounts():
     # B omitted entirely from c0
     result = solve_equilibrium(model, c0={"A": 1000.0})
     assert result["B"] / result["A"] == pytest.approx(4.0, rel=1e-6)
+
+
+def test_resolves_a_species_at_trace_level():
+    # K = 1e-40 leaves B at about 1e-37 mol/m3, an activity of 1e-40. The
+    # residual has to keep responding to B that far down, or Newton has no
+    # direction in which to move it.
+    A, B = Component("A"), Component("B")
+    model = ReactionModel([A, B], [ThermodynamicReaction(
+        "A <-> B", mode="equil", equilibrium_constant=EquilibriumConstant(1e-40),
+    )])
+    result = solve_equilibrium(model, c0={"A": 1000.0, "B": 0.0})
+    # abs=0: approx's default absolute tolerance of 1e-12 would accept any
+    # ratio below it, right or wrong.
+    assert result["B"] / result["A"] == pytest.approx(1e-40, rel=1e-6, abs=0)
+    assert result["A"] + result["B"] == pytest.approx(1000.0, rel=1e-12)
+
+
+def test_unconverged_solve_raises_instead_of_returning(ab_equilibrium_model):
+    # Running out of iterations must surface as an error, never as a result.
+    with pytest.raises(ConvergenceError, match="did not converge"):
+        solve_equilibrium(ab_equilibrium_model, c0={"A": 1000.0, "B": 0.0}, max_iter=0)
 
 
 # ── kinetic solver ────────────────────────────────────────────

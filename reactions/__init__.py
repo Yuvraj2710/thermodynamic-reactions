@@ -43,7 +43,7 @@ from .reactions import (
     ReactionModel,
     ThermodynamicReaction,
 )
-from .solver import simulate, solve_equilibrium
+from .solver import ConvergenceError, simulate, solve_equilibrium
 from .formulation import Solution
 from .simulator import to_simulator_reaction
 
@@ -71,7 +71,7 @@ __all__ = [
     # reactions
     "MassActionReaction", "ThermodynamicReaction", "EnzymaticReaction", "ReactionModel",
     # solver
-    "solve_equilibrium", "simulate",
+    "solve_equilibrium", "simulate", "ConvergenceError",
     # formulation
     "Solution",
     # solver bridge

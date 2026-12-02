@@ -135,23 +135,54 @@ def test_phosphate_cascade_conserves_total_phosphate():
     assert total == pytest.approx(sum(c0.values()), rel=1e-6)
 
 
-def test_documented_phosphate_apparent_pka_shifts():
-    # Documented Davies shifts at I = 150 mol/m3: -0.24, -0.48, -0.72,
-    # giving apparent pKa values of about 1.910, 6.721, 11.635.
-    davies = ActivityCoefficientDavies()
+@pytest.mark.parametrize("step, pka, expected", [
+    (1, 2.148, 1.910),
+    (2, 7.198, 6.721),
+    (3, 12.35, 11.635),
+])
+def test_documented_phosphate_apparent_pka_shifts(step, pka, expected):
+    # Documented Davies shifts at I = 150 mol/m3 are -0.24, -0.48 and -0.72.
+    # Holding H+ at a step's pKa pushes the far species of the cascade down to
+    # around 1e-13 mol/m3 for steps 1 and 3, which the solver has to resolve to
+    # read the acid/base ratio correctly.
+    names = ["H3PO4", "H2PO4-", "HPO4-2", "PO4-3"]
+    acid, base = names[step - 1], names[step]
     model = ReactionModel(
         [common.phosphate, common.H_plus],
         common.phosphate_equilibria(),
         ionic_strength=IonicStrengthFixed(150.0),
-        activity_coefficient=davies,
+        activity_coefficient=ActivityCoefficientDavies(),
     )
-    # The second dissociation: H2PO4- <-> HPO4-2 + H+, delta z^2 = 4+1-1 = 4
+    c_h = 10.0 ** -pka * 1000.0
+    c0 = {name: 1e-9 for name in names}
+    c0.update({acid: 50.0, base: 50.0, "H+": c_h})
+
+    result = solve_equilibrium(model, c0=c0, prescribed={"H+": c_h})
+
+    apparent = pka - np.log10(result[base] / result[acid])
+    assert apparent == pytest.approx(expected, abs=1e-3)
+
+
+def test_ph_stat_with_water_autoionization():
+    # The pH-stat pattern: H+ held fixed leaves OH- to the water equilibrium
+    # alone. Holding H+ must not cost the autoionization its equation, or the
+    # solver has nothing to determine OH- with.
+    model = ReactionModel(
+        [common.acetic_acid, common.H_plus, common.OH_minus, common.water],
+        [*common.acetic_acid_equilibria(), common.autoionization()],
+    )
+    c_h = 10.0 ** -6.0 * 1000.0
+    water = common.water.species[0].c_ref
+
     result = solve_equilibrium(
         model,
-        c0={"H3PO4": 1e-9, "H2PO4-": 50.0, "HPO4-2": 50.0, "PO4-3": 1e-9},
-        prescribed={"H+": 10.0**-6.721 * 1000.0},
+        c0={"HAc": 50.0, "Ac-": 50.0, "OH-": 1e-4, "H2O": water},
+        prescribed={"H+": c_h},
     )
-    assert result["HPO4-2"] / result["H2PO4-"] == pytest.approx(1.0, abs=0.02)
+
+    # Ideal activities with a_H2O ~ 1: a_OH = Kw / a_H, so c_OH = 1e-5 mol/m3
+    assert result["OH-"] == pytest.approx(1e-5, rel=1e-6)
+    assert result["Ac-"] / result["HAc"] == pytest.approx(10.0 ** (6.0 - 4.756), rel=1e-6)
 
 
 def test_davies_shifts_acetate_pka_downward():
