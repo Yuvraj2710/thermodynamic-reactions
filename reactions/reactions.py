@@ -35,6 +35,13 @@ class ReactionBase(ABC):
     exponents_bwd: np.ndarray
     mode: str  # "kinetic" or "equil"
 
+    def is_inert(self, T: float) -> bool:
+        """True when the reaction cannot move at temperature T (every rate constant is zero).
+
+        An inert reaction holds no equilibrium and is left out of solve_equilibrium.
+        """
+        return False
+
     @abstractmethod
     def flux(self, state: State, aux: AuxiliaryState, T: float) -> float:
         """Compute the reaction flux φ [mol/(m³·s)]."""
@@ -113,15 +120,32 @@ class MassActionReaction(ReactionBase):
         bwd = kr * _power_product(c, self.exponents_bwd)
         return fwd - bwd
 
+    def is_inert(self, T: float) -> bool:
+        return self._kf.kf(T) == 0.0 and self._kr.kf(T) == 0.0
+
     def equilibrium_residual(self, state: State, aux: AuxiliaryState, T: float) -> float:
+        """ln(backward rate) - ln(forward rate), which is zero exactly where the net flux is.
+
+        With elementary exponents e_bwd - e_fwd is the stoichiometry, and this is
+        ln Q - ln(kf/kr). Empirical exponents shift the zero-flux state away from
+        that, so the exponents are used rather than the stoichiometry.
+        """
         c = state.c
         kf = self._kf.kf(T)
         kr = self._kr.kf(T)
-        if kr == 0.0:
-            raise ValueError("Cannot compute equilibrium residual with kr=0")
-        K = kf / kr
-        ln_Q = np.sum(self.stoichiometry_vec * np.log(np.maximum(c, _LOG_FLOOR)))
-        return ln_Q - np.log(K)
+        if kf == 0.0 and kr == 0.0:
+            raise ValueError(
+                f"Reaction {self.stoichiometry_str!r} is inert (kf = kr = 0) "
+                "and has no equilibrium to hold."
+            )
+        if kf == 0.0 or kr == 0.0:
+            raise ValueError(
+                f"Reaction {self.stoichiometry_str!r} has no equilibrium: with "
+                f"kf = {kf} and kr = {kr} it runs one way until a reactant is "
+                "exhausted. Use simulate() for it."
+            )
+        ln_c = np.log(np.maximum(c, _LOG_FLOOR))
+        return float(np.sum((self.exponents_bwd - self.exponents_fwd) * ln_c) - np.log(kf / kr))
 
 
 class ThermodynamicReaction(ReactionBase):
@@ -169,6 +193,9 @@ class ThermodynamicReaction(ReactionBase):
         bwd = kr * _power_product(a, self.exponents_bwd)
         return fwd - bwd
 
+    def is_inert(self, T: float) -> bool:
+        return self.mode == "kinetic" and self._kf.kf(T) == 0.0
+
     def equilibrium_residual(self, state: State, aux: AuxiliaryState, T: float) -> float:
         a = _activities(state.c, aux.gamma, aux.c_ref)
         K = self._K.K(T)
@@ -200,7 +227,10 @@ class EnzymaticReaction(ReactionBase):
         return self._rate.rate(state, aux, species_index)
 
     def equilibrium_residual(self, state: State, aux: AuxiliaryState, T: float) -> float:
-        raise NotImplementedError("EnzymaticReaction does not support equilibrium mode")
+        raise NotImplementedError(
+            f"Reaction {self.stoichiometry_str!r} uses a saturation rate law and has "
+            "no equilibrium: it runs until its substrate is exhausted. Use simulate() for it."
+        )
 
 
 @dataclass

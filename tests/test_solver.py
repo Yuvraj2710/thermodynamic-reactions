@@ -7,7 +7,13 @@ from reactions.equilibrium import EquilibriumConstant, EquilibriumConstantVantHo
 from reactions.core import AuxiliaryState, State
 from reactions.ionic_strength import IonicStrengthBackground, IonicStrengthFixed
 from reactions.rate_constants import RateConstantFixed
-from reactions.reactions import ReactionModel, ThermodynamicReaction
+from reactions.rate_laws import MichaelisMenten
+from reactions.reactions import (
+    EnzymaticReaction,
+    MassActionReaction,
+    ReactionModel,
+    ThermodynamicReaction,
+)
 from reactions.solver import ConvergenceError, simulate, solve_equilibrium
 
 
@@ -373,3 +379,102 @@ def test_prescribed_species_with_an_equilibrium_inside_simulate():
     np.testing.assert_allclose(ac / hac, 10.0 ** (5.0 - 4.756), rtol=1e-8)
     np.testing.assert_allclose(hac + ac, 100.0, rtol=1e-10)
     np.testing.assert_allclose(h, c_h, rtol=1e-12)
+
+
+# ── kinetic reactions inside solve_equilibrium ────────────────
+
+def _kinetic(stoichiometry, K, kf=2000.0):
+    return ThermodynamicReaction(stoichiometry, mode="kinetic",
+                                 equilibrium_constant=EquilibriumConstant(K),
+                                 rate_constant=RateConstantFixed(kf))
+
+
+def test_kinetic_reactions_rest_where_their_net_flux_vanishes():
+    # A closed system's kinetics come to rest at zero net flux, which for a
+    # thermodynamic reaction is Q = K: 200 / 800 for K = 4.
+    model = ReactionModel([Component("A"), Component("B")], [_kinetic("A <-> B", 4.0)])
+    result = solve_equilibrium(model, c0={"A": 1000.0})
+    assert result["A"] == pytest.approx(200.0, rel=1e-8)
+    assert result["B"] == pytest.approx(800.0, rel=1e-8)
+
+
+def test_mixed_model_matches_the_state_simulate_relaxes_to():
+    # A <-> B kinetic feeding B <-> C at equilibrium: B/A = 2 and C/B = 3, so
+    # the unit total splits 1/9, 2/9, 6/9, which is where simulate ends up.
+    model = ReactionModel([Component("A"), Component("B"), Component("C")], [
+        _kinetic("A <-> B", 2.0),
+        ThermodynamicReaction("B <-> C", mode="equil",
+                              equilibrium_constant=EquilibriumConstant(3.0)),
+    ])
+    result = solve_equilibrium(model, c0={"A": 1.0})
+    expected = {"A": 1 / 9, "B": 2 / 9, "C": 6 / 9}
+    for name, value in expected.items():
+        assert result[name] == pytest.approx(value, rel=1e-8)
+
+    sol = simulate(model, c0={"A": 1.0}, t_span=(0.0, 20.0))
+    for name, value in expected.items():
+        assert sol.y[model.species_index[name], -1] == pytest.approx(value, rel=1e-6)
+
+
+def test_mass_action_with_empirical_exponents_rests_at_zero_net_flux():
+    # Rate laws kf c_A^2 and kr c_B: the net flux vanishes at c_B = (kf/kr) c_A^2,
+    # not at c_B / c_A = kf / kr as the stoichiometry alone would say.
+    model = ReactionModel([Component("A"), Component("B")], [MassActionReaction(
+        "A <-> B", kf=2.0, kr=0.5,
+        exponent_fwd=np.array([2.0, 0.0]), exponent_bwd=np.array([0.0, 1.0]),
+    )])
+    result = solve_equilibrium(model, c0={"A": 1000.0})
+
+    c_a = (-1.0 + np.sqrt(1.0 + 16.0 * 1000.0)) / 8.0   # 4 c_A^2 + c_A = 1000
+    assert result["A"] == pytest.approx(c_a, rel=1e-8)
+    assert result["B"] == pytest.approx(4.0 * c_a**2, rel=1e-8)
+
+
+def test_reaction_with_no_equilibrium_raises():
+    # An irreversible or saturating reaction runs until a reactant is gone, so
+    # there is no state of rest to solve for. That must be said, not skipped.
+    A, B = Component("A"), Component("B")
+    irreversible = ReactionModel([A, B], [MassActionReaction("A <-> B", kf=2.0, kr=0.0)])
+    with pytest.raises(ValueError, match="no equilibrium"):
+        solve_equilibrium(irreversible, c0={"A": 1000.0})
+
+    enzymatic = ReactionModel([A, B], [EnzymaticReaction(
+        "A <-> B", rate=MichaelisMenten(10.0, 5.0, "A"))])
+    with pytest.raises(NotImplementedError, match="no equilibrium"):
+        solve_equilibrium(enzymatic, c0={"A": 1000.0})
+
+
+def test_inert_reaction_is_left_out():
+    # A reaction whose rate constants are both zero cannot move, so it holds no
+    # equilibrium and must not block the rest of the model.
+    model = ReactionModel(
+        [Component("A"), Component("B"), Component("C"), Component("D")],
+        [ThermodynamicReaction("A <-> B", mode="equil",
+                               equilibrium_constant=EquilibriumConstant(4.0)),
+         MassActionReaction("C <-> D", kf=0.0, kr=0.0)],
+    )
+    result = solve_equilibrium(model, c0={"A": 1000.0, "C": 5.0, "D": 7.0})
+    assert result["B"] / result["A"] == pytest.approx(4.0, rel=1e-8)
+    assert result["C"] == pytest.approx(5.0)
+    assert result["D"] == pytest.approx(7.0)
+
+
+def test_thermodynamically_consistent_cycle_solves():
+    # Around a cycle the equilibrium constants multiply to one, so a state with
+    # every reaction at rest exists.
+    model = ReactionModel([Component("A"), Component("B"), Component("C")], [
+        _kinetic("A <-> B", 2.0), _kinetic("B <-> C", 3.0), _kinetic("C <-> A", 1.0 / 6.0),
+    ])
+    result = solve_equilibrium(model, c0={"A": 1.0})
+    assert result["B"] / result["A"] == pytest.approx(2.0, rel=1e-8)
+    assert result["C"] / result["B"] == pytest.approx(3.0, rel=1e-8)
+
+
+def test_inconsistent_cycle_has_no_equilibrium_and_raises():
+    # Constants multiplying to 30 around a cycle leave no state where every
+    # reaction is at rest; the solver must say so rather than return one.
+    model = ReactionModel([Component("A"), Component("B"), Component("C")], [
+        _kinetic("A <-> B", 2.0), _kinetic("B <-> C", 3.0), _kinetic("C <-> A", 5.0),
+    ])
+    with pytest.raises(ConvergenceError):
+        solve_equilibrium(model, c0={"A": 1.0})

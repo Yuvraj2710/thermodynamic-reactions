@@ -31,11 +31,16 @@ def solve_equilibrium(
     max_iter: int = 200,
     tol: float = 1e-10,
 ) -> dict[str, float]:
-    """Solve for equilibrium concentrations by Newton iteration on y = ln(c).
+    """Solve for the state where every reaction's net flux vanishes, by Newton on y = ln(c).
 
-    Each equilibrium reaction contributes ln Q(a) - ln K(T) = 0, and the
-    conserved moieties of the equilibrium sub-system hold the totals present in
-    c0. Iterating on ln(c) keeps every concentration positive and lets a species
+    An equilibrium reaction is held at ln Q(a) = ln K(T). A kinetic reaction in
+    a closed system comes to rest at the state where its forward and backward
+    rates balance, so it is held there too, and the result is the composition
+    simulate() relaxes to. A reaction whose rate constants are all zero cannot
+    move and is left out. The conserved moieties of the reaction network hold
+    the totals present in c0.
+
+    Iterating on ln(c) keeps every concentration positive and lets a species
     fall many orders of magnitude within a few steps, as an acid far from its
     pKa requires. The self-consistent loop c -> I -> gamma -> apparent K is
     closed inside every residual evaluation.
@@ -54,8 +59,15 @@ def solve_equilibrium(
         dict mapping species names to equilibrium concentrations [mol/m³]
 
     Raises:
+        ValueError: if a reaction has no state of rest to solve for, as an
+            irreversible reaction (one rate constant zero) runs until a reactant
+            is exhausted.
+        NotImplementedError: for a saturation rate law, which likewise runs until
+            its substrate is exhausted.
         ConvergenceError: if the residual does not fall below tol, either within
-            max_iter iterations or because no step reduces it further.
+            max_iter iterations or because no step reduces it further. A network
+            with no consistent equilibrium, such as a cycle whose equilibrium
+            constants do not multiply to one, ends here.
     """
     T = T if T is not None else model.default_T
     prescribed = prescribed or {}
@@ -72,18 +84,25 @@ def solve_equilibrium(
             c[idx] = val
             prescribed_indices.add(idx)
 
-    eq_reactions = [j for j, _ in model.equilibrium_rows()]
-    if not eq_reactions:
+    held = [j for j, rxn in enumerate(model.reactions) if not rxn.is_inert(T)]
+    if not held:
         return _as_dict(model, c)
 
+    # A reaction with no state of rest, irreversible or saturating, raises here
+    # with its own explanation rather than being skipped.
+    probe = model.make_state(c, T)
+    probe_aux = model.make_aux(probe)
+    for j in held:
+        model.reactions[j].equilibrium_residual(probe, probe_aux, T)
+
     free = [i for i in range(model.n_species) if i not in prescribed_indices]
-    # Conserved moieties of the equilibrium sub-system, restricted to the free
+    # Conserved moieties of the reaction network, restricted to the free
     # species: a prescribed species is buffered from outside, so matter flows in
     # and out through it and it takes part in no conservation law.
-    moieties = _moiety_basis(model.S[np.ix_(free, eq_reactions)])
+    moieties = _moiety_basis(model.S[np.ix_(free, held)])
     targets = moieties.T @ c[free]
 
-    c = _equilibrate(model, c, free, eq_reactions, moieties, targets, T, max_iter, tol)
+    c = _equilibrate(model, c, free, held, moieties, targets, T, max_iter, tol)
     return _as_dict(model, c)
 
 
@@ -123,7 +142,7 @@ def _equilibrate(
     model: ReactionModel,
     c: np.ndarray,
     free: list[int],
-    eq_reactions: list[int],
+    held: list[int],
     moieties: np.ndarray,
     targets: np.ndarray,
     T: float,
@@ -132,8 +151,9 @@ def _equilibrate(
 ) -> np.ndarray:
     """Newton iteration on ln(c[free]) for the equilibrium sub-system.
 
-    The residual stacks one ln Q - ln K row per equilibrium reaction on top of
-    one row per conserved moiety. Returns the full concentration vector with the
+    The residual stacks one row per held reaction, zero where its net flux
+    vanishes (ln Q - ln K for a thermodynamic reaction), on top of one row per
+    conserved moiety. Returns the full concentration vector with the
     free species at equilibrium.
     """
     c = c.copy()
@@ -156,7 +176,7 @@ def _equilibrate(
     scale = np.maximum(np.abs(targets), np.abs(moieties).T @ c[free])
     scale = np.where(scale > 0.0, scale, 1.0)
 
-    n_eq = len(eq_reactions)
+    n_held = len(held)
 
     def equilibrium_rows(y: np.ndarray) -> np.ndarray:
         c_trial = c.copy()
@@ -164,7 +184,7 @@ def _equilibrate(
         state = model.make_state(c_trial, T)
         aux = model.make_aux(state)
         return np.array([model.reactions[j].equilibrium_residual(state, aux, T)
-                         for j in eq_reactions])
+                         for j in held])
 
     def residual(y: np.ndarray) -> np.ndarray:
         totals = moieties.T @ np.exp(y)
@@ -190,12 +210,12 @@ def _equilibrate(
             up, down = y.copy(), y.copy()
             up[k] += h
             down[k] -= h
-            jac[:n_eq, k] = (equilibrium_rows(up) - equilibrium_rows(down)) / (2.0 * h)
+            jac[:n_held, k] = (equilibrium_rows(up) - equilibrium_rows(down)) / (2.0 * h)
         # Conservation rows have an exact derivative in ln(c): M[k, n] * c_k
         # divided by the total itself (log rows) or by its scale (linear rows).
         c_free = np.exp(y)
         denominator = np.where(logarithmic, moieties.T @ c_free, scale)
-        jac[n_eq:, :] = (moieties * c_free[:, None]).T / denominator[:, None]
+        jac[n_held:, :] = (moieties * c_free[:, None]).T / denominator[:, None]
 
         step = np.linalg.lstsq(jac, -r, rcond=None)[0]
         largest = np.max(np.abs(step))
