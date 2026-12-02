@@ -190,7 +190,7 @@ details.
 | `rate_constants` | fixed, Arrhenius, polynomial, tabulated |
 | `ionic_strength` | ideal, background, fixed |
 | `activity` | ideal, extended Debye-Hückel, Davies, custom |
-| `rate_laws` | Michaelis-Menten, Hill, custom |
+| `rate_laws` | Michaelis-Menten, Hill, custom; `ModulatedRate` with `BellModulator` for pH-dependent enzyme activity |
 | `reactions` | `MassActionReaction`, `ThermodynamicReaction`, `EnzymaticReaction`, `CustomReaction`, `ReactionModel` with `residual` and its analytic `jacobian` |
 | `solver` | `solve_equilibrium`, `simulate` |
 | `formulation` | `Solution`, turning a buffer recipe into initial and prescribed concentrations |
@@ -210,7 +210,7 @@ reactions are added.
 
 ## Validation
 
-223 tests, including the reference cases:
+234 tests, including the reference cases:
 
 - `K = 4` with 1000 mol/m³ of A gives exactly 200/800
 - Davies `gamma(H+)` at `I = 150 mM`, 25 °C is 0.7600
