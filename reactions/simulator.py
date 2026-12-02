@@ -25,6 +25,7 @@ from .ionic_strength import (
     IonicStrengthIdeal,
 )
 from .reactions import (
+    CustomReaction,
     EnzymaticReaction,
     MassActionReaction,
     ReactionModel,
@@ -116,6 +117,12 @@ def _rate_and_equilibrium(rxn, T: float) -> tuple[float, float]:
             f"Reaction {rxn.stoichiometry_str!r} uses a saturation rate law, which "
             "THERMODYNAMIC_REACTION does not represent. Use the solver's MICHAELIS_MENTEN "
             "reaction model for it."
+        )
+
+    if isinstance(rxn, CustomReaction):
+        raise NotImplementedError(
+            f"Reaction {rxn.stoichiometry_str!r} uses a custom rate law, which the "
+            "compiled model cannot evaluate. Keep it in Python and use simulate()."
         )
 
     raise TypeError(f"Cannot export reaction of type {type(rxn).__name__} to the solver")

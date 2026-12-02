@@ -38,6 +38,7 @@ from .activity import (
 )
 from .rate_laws import CustomRate, HillRate, MichaelisMenten
 from .reactions import (
+    CustomReaction,
     EnzymaticReaction,
     MassActionReaction,
     ReactionModel,
@@ -69,7 +70,8 @@ __all__ = [
     # rate laws
     "MichaelisMenten", "HillRate", "CustomRate",
     # reactions
-    "MassActionReaction", "ThermodynamicReaction", "EnzymaticReaction", "ReactionModel",
+    "MassActionReaction", "ThermodynamicReaction", "EnzymaticReaction", "CustomReaction",
+    "ReactionModel",
     # solver
     "solve_equilibrium", "simulate", "ConvergenceError",
     # formulation

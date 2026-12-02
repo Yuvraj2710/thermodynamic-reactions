@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Optional, Union
 
 import numpy as np
@@ -35,6 +35,10 @@ class ReactionBase(ABC):
     exponents_bwd: np.ndarray
     mode: str  # "kinetic" or "equil"
     reversible: bool = True  # False for a reaction written with '->'
+    # True when equilibrium_residual is a sum of logarithms (ln Q - ln K). A
+    # residual built from a rate instead needs differently sized steps when the
+    # solver differentiates it.
+    logarithmic_residual: bool = True
 
     def is_inert(self, T: float) -> bool:
         """True when the reaction cannot move at temperature T (every rate constant is zero).
@@ -256,6 +260,76 @@ class EnzymaticReaction(ReactionBase):
             f"Reaction {self.stoichiometry_str!r} uses a saturation rate law and has "
             "no equilibrium: it runs until its substrate is exhausted. Use simulate() for it."
         )
+
+
+class CustomReaction(ReactionBase):
+    """A reaction driven by a user rate law, for kinetics that fit no built-in form.
+
+    mode="kinetic":
+        φ = rate(state, aux, species_index), the net rate the rate law returns
+    mode="equil":
+        Algebraic constraint: the composition is held where the rate vanishes
+
+    The rate law is any RateBase, typically CustomRate(fn). Unlike
+    ThermodynamicReaction nothing enforces consistency with an equilibrium
+    constant: the rate law alone decides where the reaction comes to rest.
+    """
+
+    # Relative change of a concentration used to gauge the rate's sensitivity.
+    SENSITIVITY_STEP = 1e-4
+    logarithmic_residual = False
+
+    def __init__(
+        self,
+        stoichiometry: str,
+        rate: RateBase,
+        mode: str = "kinetic",
+        species_order: Optional[list[str]] = None,
+    ):
+        if mode not in ("kinetic", "equil"):
+            raise ValueError(f"mode must be 'kinetic' or 'equil', got {mode!r}")
+
+        self.stoichiometry_str = stoichiometry
+        self.mode = mode
+        self._rate = rate
+
+        parsed = parse_reaction(stoichiometry, species_order)
+        self.reversible = parsed.reversible
+        self.species_names = parsed.species_names
+        self.stoichiometry_vec = parsed.stoichiometry
+        self.exponents_fwd = parsed.exponents_fwd
+        self.exponents_bwd = parsed.exponents_bwd
+
+    def flux(self, state: State, aux: AuxiliaryState, T: float) -> float:
+        species_index = {name: i for i, name in enumerate(state.species_names)}
+        return self._rate.rate(state, aux, species_index)
+
+    def equilibrium_residual(self, state: State, aux: AuxiliaryState, T: float) -> float:
+        """The rate divided by its sensitivity to the reaction's own species.
+
+        It is zero exactly where the rate is, and dimensionless: near that point
+        it says how far, in relative concentration, the species sit from it. A
+        raw rate would carry its own units into the solver's tolerance, so a rate
+        scaled by 1e-15 would look converged anywhere and one scaled by 1e9
+        could never converge.
+        """
+        species_index = {name: i for i, name in enumerate(state.species_names)}
+        rate = self._rate.rate(state, aux, species_index)
+
+        step = self.SENSITIVITY_STEP
+        sensitivity = []
+        for k in np.flatnonzero(self.stoichiometry_vec):
+            if state.c[k] <= 0.0:
+                continue
+            up, down = state.c.copy(), state.c.copy()
+            up[k] *= 1.0 + step
+            down[k] *= 1.0 - step
+            rate_up = self._rate.rate(replace(state, c=up), aux, species_index)
+            rate_down = self._rate.rate(replace(state, c=down), aux, species_index)
+            sensitivity.append((rate_up - rate_down) / (2.0 * step))   # d rate / d ln c_k
+
+        scale = float(np.linalg.norm(sensitivity))
+        return rate / scale if scale > 0.0 else rate
 
 
 @dataclass

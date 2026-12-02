@@ -5,8 +5,9 @@ from reactions.activity import ActivityCoefficientCustom
 from reactions.core import Component
 from reactions.equilibrium import EquilibriumConstant, EquilibriumConstantVantHoff
 from reactions.rate_constants import RateConstantArrhenius, RateConstantFixed
-from reactions.rate_laws import HillRate, MichaelisMenten
+from reactions.rate_laws import CustomRate, HillRate, MichaelisMenten
 from reactions.reactions import (
+    CustomReaction,
     EnzymaticReaction,
     MassActionReaction,
     ReactionModel,
@@ -278,3 +279,42 @@ def test_thermodynamic_reaction_cannot_be_one_way():
         ThermodynamicReaction("A -> B", mode="kinetic",
                               equilibrium_constant=EquilibriumConstant(4.0),
                               rate_constant=RateConstantFixed(1.0))
+
+
+# ── custom reactions ──────────────────────────────────────────
+
+def _first_order(k):
+    return CustomRate(lambda state, aux, idx: k * state.c[idx["A"]])
+
+
+def test_custom_reaction_flux_is_its_rate(ab_components):
+    rxn = CustomReaction("A -> B", rate=_first_order(0.5))
+    model = ReactionModel(ab_components, [rxn])
+    state = model.make_state({"A": 10.0, "B": 3.0})
+    assert rxn.flux(state, model.make_aux(state), 298.15) == pytest.approx(5.0)
+
+
+def test_custom_reaction_rejects_an_unknown_mode():
+    with pytest.raises(ValueError, match="mode must be"):
+        CustomReaction("A -> B", rate=_first_order(0.5), mode="fast")
+
+
+def test_custom_equilibrium_residual_is_scale_free(ab_components):
+    # The same rate law scaled by 1e9 must give the same residual: it measures
+    # distance from rest in relative concentration, not in the rate's units.
+    def net(scale):
+        return CustomRate(lambda s, a, idx: scale * (2.0 * s.c[idx["A"]] - 0.5 * s.c[idx["B"]]))
+
+    small = CustomReaction("A <-> B", rate=net(1.0), mode="equil")
+    large = CustomReaction("A <-> B", rate=net(1e9), mode="equil")
+    model = ReactionModel(ab_components, [small])
+    state = model.make_state({"A": 300.0, "B": 700.0})
+    aux = model.make_aux(state)
+    model_large = ReactionModel(ab_components, [large])
+
+    r_small = small.equilibrium_residual(state, aux, 298.15)
+    r_large = large.equilibrium_residual(model_large.make_state({"A": 300.0, "B": 700.0}), aux, 298.15)
+    assert r_large == pytest.approx(r_small, rel=1e-9)
+
+    at_rest = model.make_state({"A": 200.0, "B": 800.0})
+    assert small.equilibrium_residual(at_rest, model.make_aux(at_rest), 298.15) == pytest.approx(0.0, abs=1e-12)

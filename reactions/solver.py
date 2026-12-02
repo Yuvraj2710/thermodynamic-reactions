@@ -12,6 +12,8 @@ from .reactions import ReactionModel
 
 DIFF_STEP = 1e-5       # central-difference step in ln(c), scaled by max(1, |ln c|)
 MAX_LOG_STEP = 10.0    # largest Newton step in ln(c), i.e. a factor of e^10 per iteration
+RATE_STEP = 1e-7       # forward-difference step in c for rate rows, relative to the
+                       # largest concentration taking part in them
 
 # simulate() with equilibrium reactions
 TRACE = 1e-30          # mol/m³ starting level of a species absent from c0
@@ -177,6 +179,12 @@ def _equilibrate(
     scale = np.where(scale > 0.0, scale, 1.0)
 
     n_held = len(held)
+    rate_rows = np.array([not model.reactions[j].logarithmic_residual for j in held],
+                         dtype=bool)
+    rate_species = np.zeros(model.n_species, dtype=bool)
+    for j in np.asarray(held)[rate_rows]:
+        rate_species |= model.reactions[j].stoichiometry_vec != 0.0
+    rate_species = rate_species[free]
 
     def equilibrium_rows(y: np.ndarray) -> np.ndarray:
         c_trial = c.copy()
@@ -211,6 +219,21 @@ def _equilibrate(
             up[k] += h
             down[k] -= h
             jac[:n_held, k] = (equilibrium_rows(up) - equilibrium_rows(down)) / (2.0 * h)
+        # A rate row is differenced in c, then chained to ln(c). The rate of a
+        # reaction far from rest is dominated by its large species, so a relative
+        # nudge to a trace one changes it by less than its rounding and reads as
+        # zero. A step sized to the largest participating concentration is
+        # resolved, and multiplying d(row)/dc_k by c_k loses nothing.
+        if rate_rows.any():
+            c_free = np.exp(y)
+            typical = np.max(c_free[rate_species]) if rate_species.any() else 1.0
+            base = r[:n_held][rate_rows]
+            for k in range(y.size):
+                delta = RATE_STEP * max(c_free[k], typical)
+                bumped = y.copy()
+                bumped[k] = np.log(c_free[k] + delta)
+                change = (equilibrium_rows(bumped)[rate_rows] - base) / delta
+                jac[np.flatnonzero(rate_rows), k] = change * c_free[k]
         # Conservation rows have an exact derivative in ln(c): M[k, n] * c_k
         # divided by the total itself (log rows) or by its scale (linear rows).
         c_free = np.exp(y)

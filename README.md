@@ -129,8 +129,8 @@ thermodynamics instead of a second one in C++. See [`cpp/README.md`](cpp/README.
 build steps, the full field reference and the Jacobian derivation.
 
 Where a construct has no equivalent in the solver — an irreversible reaction, a
-Michaelis-Menten rate law, a custom activity model — the export raises and names the
-solver's reaction model to use instead.
+Michaelis-Menten rate law, a custom rate law or activity model — the export raises and
+names the solver's reaction model to use instead, or says to keep it in Python.
 
 ## A column example
 
@@ -161,7 +161,7 @@ details.
 | `ionic_strength` | ideal, background, fixed |
 | `activity` | ideal, extended Debye-Hückel, Davies, custom |
 | `rate_laws` | Michaelis-Menten, Hill, custom |
-| `reactions` | `MassActionReaction`, `ThermodynamicReaction`, `EnzymaticReaction`, `ReactionModel` |
+| `reactions` | `MassActionReaction`, `ThermodynamicReaction`, `EnzymaticReaction`, `CustomReaction`, `ReactionModel` |
 | `solver` | `solve_equilibrium`, `simulate` |
 | `formulation` | `Solution`, turning a buffer recipe into initial and prescribed concentrations |
 | `common` | buffer systems with published thermodynamic data |
@@ -180,7 +180,7 @@ reactions are added.
 
 ## Validation
 
-167 tests, including the reference cases:
+176 tests, including the reference cases:
 
 - `K = 4` with 1000 mol/m³ of A gives exactly 200/800
 - Davies `gamma(H+)` at `I = 150 mM`, 25 °C is 0.7600
