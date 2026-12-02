@@ -191,3 +191,9 @@ This computes reaction source terms. Transport, discretisation and time integrat
 to the transport solver — the point of the C++ model is to hand these terms to a solver
 that already does all of that well. Standalone `simulate` is for a well-mixed batch, useful
 for checking a mechanism before putting it in a column.
+
+## License
+
+GPL-3.0-or-later; see [LICENSE](LICENSE). The C++ reaction model in `cpp/` is built against
+a GPL v3 solver and keeps that project's copyright header, as
+[`cpp/README.md`](cpp/README.md#license) explains.
