@@ -121,6 +121,24 @@ Where a construct has no equivalent in the solver — an irreversible reaction, 
 Michaelis-Menten rate law, a custom activity model — the export raises and names the
 solver's reaction model to use instead.
 
+## A column example
+
+[`examples/column_salt_gradient.py`](examples/column_salt_gradient.py) runs an acetate
+buffer through a column while the salt in the feed ramps to 500 mol/m³, with the proton
+transfer held at rapid equilibrium throughout:
+
+![p[H] against ionic strength for Davies and ideal activities](examples/column_salt_gradient.png)
+
+With Davies activities p[H] falls by about 0.10 as the ionic strength rises: the buffer
+keeps its acid/base ratio while the activity coefficients of the ions drop, so the free
+proton concentration has to rise. With ideal activities the same column shows no salt
+effect at all. The upturn above 0.4 M is the Davies equation leaving its range of
+validity, not chemistry.
+
+Rapid equilibrium in a column needs `COLUMN_MODEL_1D` and an initial state already at
+equilibrium; [`cpp/README.md`](cpp/README.md#where-rapid-equilibrium-works) has the
+details.
+
 ## What is in here
 
 | Module | Contents |
@@ -151,7 +169,7 @@ reactions are added.
 
 ## Validation
 
-139 tests, including the reference cases:
+141 tests, including the reference cases:
 
 - `K = 4` with 1000 mol/m³ of A gives exactly 200/800
 - Davies `gamma(H+)` at `I = 150 mM`, 25 °C is 0.7600
@@ -163,7 +181,9 @@ reactions are added.
 The C++ model is checked separately against the solver's own machinery: bit-identical to
 its `MASS_ACTION_LAW` model in the ideal limit with `c_ref = 1`, analytic Jacobian matching
 automatic differentiation to ~1e-16, and steady states agreeing with the Python equilibrium
-solver through an exported configuration.
+solver through an exported configuration. In a column under a salt gradient, every outlet
+state is already an equilibrium of the Python solver at its own ionic strength, to within
+1e-9.
 
 ## Scope
 

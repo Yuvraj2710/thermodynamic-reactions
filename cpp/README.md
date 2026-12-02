@@ -70,6 +70,30 @@ With `IS_KINETIC = 0` the reaction becomes an algebraic constraint and the solve
 conserved moiety reformulation takes over; `THERMO_KFWD` then cancels out of the constraint
 and any positive value gives the same answer.
 
+### Where rapid equilibrium works
+
+The reformulation has to be implemented by the hosting unit operation, so `IS_KINETIC = 0`
+is not available everywhere:
+
+| Unit operation | Rapid equilibrium |
+|----------------|-------------------|
+| `CSTR` | yes; consistent initialisation equilibrates `INIT_C` itself |
+| `COLUMN_MODEL_1D`, FV with `FV_ARROW_HEAD_OPTIMIZATION = 0` | yes, but `INIT_C` must already be at equilibrium |
+| other column models | rejected at setup |
+
+With FV and the arrow-head optimisation left on, `COLUMN_MODEL_1D` is routed to an older
+column class that rejects the reaction, so the switch has to be set explicitly.
+
+In the column, an `INIT_C` off equilibrium makes the integrator fail at `t = 0`, even with
+full consistent initialisation; the CSTR recovers from the same state. The feed is not
+affected and may be off equilibrium, since the column equilibrates what flows in. Compute
+`INIT_C` with `reactions.solve_equilibrium`, as
+[`examples/column_salt_gradient.py`](../examples/column_salt_gradient.py) does.
+
+Where rapid equilibrium is unavailable, use a kinetic reaction with a large `THERMO_KFWD`.
+Since `k_r` is derived as `k_f / K`, a fast kinetic reaction relaxes onto the same
+equilibrium rather than one set by an independently chosen backward rate.
+
 ### Example
 
 `A <-> B-` with Davies activities in a 150 mol/m^3 background salt:
