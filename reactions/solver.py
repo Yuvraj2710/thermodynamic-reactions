@@ -10,7 +10,7 @@ from scipy.linalg import null_space
 
 from .reactions import ReactionModel
 
-LOG_STEP = 1e-7        # finite-difference step in ln(c): a relative change of 1e-7 in c
+DIFF_STEP = 1e-5       # central-difference step in ln(c), scaled by max(1, |ln c|)
 MAX_LOG_STEP = 10.0    # largest Newton step in ln(c), i.e. a factor of e^10 per iteration
 
 
@@ -75,7 +75,7 @@ def solve_equilibrium(
     # Conserved moieties of the equilibrium sub-system, restricted to the free
     # species: a prescribed species is buffered from outside, so matter flows in
     # and out through it and it takes part in no conservation law.
-    moieties = null_space(model.S[np.ix_(free, eq_reactions)].T)
+    moieties = _moiety_basis(model.S[np.ix_(free, eq_reactions)])
     targets = moieties.T @ c[free]
 
     c = _equilibrate(model, c, free, eq_reactions, moieties, targets, T, max_iter, tol)
@@ -84,6 +84,34 @@ def solve_equilibrium(
 
 def _as_dict(model: ReactionModel, c: np.ndarray) -> dict[str, float]:
     return {name: c[i] for i, name in enumerate(model.species_names)}
+
+
+def _moiety_basis(stoichiometry: np.ndarray) -> np.ndarray:
+    """Conserved moieties of a stoichiometric sub-matrix, one per column.
+
+    The columns span the left null space of `stoichiometry`, brought to reduced
+    row-echelon form so that each moiety reads as a physical total such as
+    B + C rather than as a rotated blend of every species. A blend would tie
+    a trace total to the size of an unrelated large one: it would be held only
+    as tightly as the large one, and a small perturbation of the blend could
+    ask for a negative amount of the trace species.
+    """
+    basis = null_space(stoichiometry.T).T
+    pivot_row = 0
+    for col in range(basis.shape[1]):
+        if pivot_row == basis.shape[0]:
+            break
+        pivot = pivot_row + int(np.argmax(np.abs(basis[pivot_row:, col])))
+        if abs(basis[pivot, col]) < 1e-10:
+            continue
+        basis[[pivot_row, pivot]] = basis[[pivot, pivot_row]]
+        basis[pivot_row] /= basis[pivot_row, col]
+        for row in range(basis.shape[0]):
+            if row != pivot_row:
+                basis[row] -= basis[row, col] * basis[pivot_row]
+        pivot_row += 1
+    basis[np.abs(basis) < 1e-12] = 0.0
+    return basis.T
 
 
 def _equilibrate(
@@ -105,21 +133,40 @@ def _equilibrate(
     """
     c = c.copy()
 
-    # Conservation rows are taken relative to the size of their conserved total,
-    # which makes them dimensionless like the ln Q - ln K rows and holds a total
-    # of 1e-6 mol/m³ as tightly as one of 100.
+    # Start from the guess moved onto the requested totals by the smallest
+    # change that reaches them. It is a no-op when the totals were taken from
+    # the guess, as in solve_equilibrium, but helps between the time steps of
+    # simulate(). A species the move would drive negative is halved instead.
+    shift = np.linalg.lstsq(moieties.T, targets - moieties.T @ c[free], rcond=None)[0]
+    moved = c[free] + shift
+    c[free] = np.where(moved > 0.0, moved, 0.5 * c[free])
+
+    # A total of non-negative amounts is held as ln(total) - ln(target): the
+    # row is scale-free and nearly linear in ln(c), so a total that has to
+    # change by many decades does so in a few steps. Any other total can be
+    # zero or negative and is held relative to its size instead, which keeps
+    # every row dimensionless either way.
+    logarithmic = np.all(moieties >= 0.0, axis=0) & (targets > 0.0)
+    log_targets = np.log(np.where(logarithmic, targets, 1.0))
     scale = np.maximum(np.abs(targets), np.abs(moieties).T @ c[free])
     scale = np.where(scale > 0.0, scale, 1.0)
 
-    def residual(y: np.ndarray) -> np.ndarray:
+    n_eq = len(eq_reactions)
+
+    def equilibrium_rows(y: np.ndarray) -> np.ndarray:
         c_trial = c.copy()
         c_trial[free] = np.exp(y)
         state = model.make_state(c_trial, T)
         aux = model.make_aux(state)
-        equilibrium = [model.reactions[j].equilibrium_residual(state, aux, T)
-                       for j in eq_reactions]
-        conservation = (moieties.T @ c_trial[free] - targets) / scale
-        return np.concatenate([equilibrium, conservation])
+        return np.array([model.reactions[j].equilibrium_residual(state, aux, T)
+                         for j in eq_reactions])
+
+    def residual(y: np.ndarray) -> np.ndarray:
+        totals = moieties.T @ np.exp(y)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            log_rows = np.log(totals) - log_targets
+        conservation = np.where(logarithmic, log_rows, (totals - targets) / scale)
+        return np.concatenate([equilibrium_rows(y), conservation])
 
     y = np.log(c[free])
     r = residual(y)
@@ -129,14 +176,21 @@ def _equilibrate(
         if np.max(np.abs(r)) < tol:
             break
 
-        # A step of LOG_STEP in y changes a concentration by the same relative
-        # amount whatever its size, so the derivative of a species at 1e-13 is
-        # as accurate as that of one at 100.
         jac = np.empty((r.size, y.size))
+        # Equilibrium rows by central differences. For a trace species ln(a) is
+        # large in magnitude (about -64 at 1e-25 mol/m³) and carries a rounding
+        # error to match, so the step grows with |ln c| to stay well above it.
         for k in range(y.size):
-            y_pert = y.copy()
-            y_pert[k] += LOG_STEP
-            jac[:, k] = (residual(y_pert) - r) / LOG_STEP
+            h = DIFF_STEP * max(1.0, abs(y[k]))
+            up, down = y.copy(), y.copy()
+            up[k] += h
+            down[k] -= h
+            jac[:n_eq, k] = (equilibrium_rows(up) - equilibrium_rows(down)) / (2.0 * h)
+        # Conservation rows have an exact derivative in ln(c): M[k, n] * c_k
+        # divided by the total itself (log rows) or by its scale (linear rows).
+        c_free = np.exp(y)
+        denominator = np.where(logarithmic, moieties.T @ c_free, scale)
+        jac[n_eq:, :] = (moieties * c_free[:, None]).T / denominator[:, None]
 
         step = np.linalg.lstsq(jac, -r, rcond=None)[0]
         largest = np.max(np.abs(step))
