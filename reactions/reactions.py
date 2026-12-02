@@ -34,6 +34,7 @@ class ReactionBase(ABC):
     exponents_fwd: np.ndarray
     exponents_bwd: np.ndarray
     mode: str  # "kinetic" or "equil"
+    reversible: bool = True  # False for a reaction written with '->'
 
     def is_inert(self, T: float) -> bool:
         """True when the reaction cannot move at temperature T (every rate constant is zero).
@@ -87,13 +88,16 @@ class MassActionReaction(ReactionBase):
     """Mass-action kinetics with independent k_f and k_r (no thermodynamic consistency).
 
     φ = k_f * ∏ c_i^e_fwd - k_r * ∏ c_i^e_bwd
+
+    A reaction written with '->' is one-way: it takes no k_r and has no
+    backward term. One written with '<->' needs k_r, which may be zero.
     """
 
     def __init__(
         self,
         stoichiometry: str,
         kf: Union[float, RateConstantBase],
-        kr: Union[float, RateConstantBase],
+        kr: Union[float, RateConstantBase, None] = None,
         exponent_fwd: Optional[np.ndarray] = None,
         exponent_bwd: Optional[np.ndarray] = None,
         species_order: Optional[list[str]] = None,
@@ -102,6 +106,19 @@ class MassActionReaction(ReactionBase):
 
         self.stoichiometry_str = stoichiometry
         parsed = parse_reaction(stoichiometry, species_order)
+        self.reversible = parsed.reversible
+        if not parsed.reversible:
+            if kr not in (None, 0):
+                raise ValueError(
+                    f"Reaction {stoichiometry!r} is one-way ('->') and takes no kr; "
+                    "write it with '<->' to give it a backward rate."
+                )
+            kr = 0.0
+        elif kr is None:
+            raise ValueError(
+                f"Reaction {stoichiometry!r} is reversible ('<->') and needs kr; "
+                "write it with '->' for a one-way reaction."
+            )
         self.species_names = parsed.species_names
         self.stoichiometry_vec = parsed.stoichiometry
         self.exponents_fwd = exponent_fwd if exponent_fwd is not None else parsed.exponents_fwd
@@ -178,6 +195,11 @@ class ThermodynamicReaction(ReactionBase):
         self._kf = rate_constant
 
         parsed = parse_reaction(stoichiometry, species_order)
+        if not parsed.reversible:
+            raise ValueError(
+                f"ThermodynamicReaction derives its backward rate from K, so it is "
+                f"reversible by construction; write {stoichiometry!r} with '<->'."
+            )
         self.species_names = parsed.species_names
         self.stoichiometry_vec = parsed.stoichiometry
         self.exponents_fwd = parsed.exponents_fwd
@@ -216,7 +238,10 @@ class EnzymaticReaction(ReactionBase):
         self.mode = "kinetic"
         self._rate = rate
 
+        # The rate law sets the flux, so either arrow reads the same: '->' only
+        # records that the reaction runs one way.
         parsed = parse_reaction(stoichiometry, species_order)
+        self.reversible = parsed.reversible
         self.species_names = parsed.species_names
         self.stoichiometry_vec = parsed.stoichiometry
         self.exponents_fwd = parsed.exponents_fwd

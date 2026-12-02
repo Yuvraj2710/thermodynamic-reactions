@@ -7,6 +7,10 @@ from dataclasses import dataclass
 
 import numpy as np
 
+# Longest first, so that '<->' is never read as a '->' with a stray '<'.
+_ARROW = re.compile(r"(<==>|<=>|<->|->)")
+ONE_WAY = "->"
+
 
 @dataclass
 class ParsedReaction:
@@ -16,25 +20,32 @@ class ParsedReaction:
     stoichiometry: np.ndarray
     exponents_fwd: np.ndarray
     exponents_bwd: np.ndarray
+    reversible: bool = True
 
 
 def parse_reaction(reaction_str: str, species_order: list[str] | None = None) -> ParsedReaction:
     """Parse a reaction string into stoichiometric coefficients and exponents.
 
     Supports formats:
-        "A + 2B <-> C + D"
-        "A + B <=> 2C"
+        "A + 2B <-> C + D"        reversible ('<=>' and '<==>' also accepted)
         "H3PO4 <-> H2PO4- + H+"
+        "S -> P"                  one-way: no backward term
 
     Returns stoichiometry (negative for reactants, positive for products),
-    forward exponents (|ν| for reactants), and backward exponents (|ν| for products).
+    forward exponents (|ν| for reactants), and backward exponents (|ν| for
+    products, all zero for a one-way reaction).
     """
-    sides = re.split(r"<->|<=>|<==>", reaction_str)
-    if len(sides) != 2:
-        raise ValueError(f"Expected exactly one '<->' or '<=>' in reaction: {reaction_str!r}")
+    parts = _ARROW.split(reaction_str)
+    if len(parts) != 3:
+        raise ValueError(
+            f"Expected exactly one reaction arrow ('<->' for reversible, '->' for "
+            f"one-way) in reaction: {reaction_str!r}"
+        )
+    left, arrow, right = parts
+    reversible = arrow != ONE_WAY
 
-    reactants = _parse_side(sides[0].strip())
-    products = _parse_side(sides[1].strip())
+    reactants = _parse_side(left.strip())
+    products = _parse_side(right.strip())
 
     if species_order is None:
         seen: dict[str, None] = {}
@@ -61,13 +72,15 @@ def parse_reaction(reaction_str: str, species_order: list[str] | None = None) ->
             raise ValueError(f"Species {name!r} not in species order")
         idx = name_to_idx[name]
         stoich[idx] += coeff
-        e_bwd[idx] = coeff
+        if reversible:
+            e_bwd[idx] = coeff
 
     return ParsedReaction(
         species_names=species_order,
         stoichiometry=stoich,
         exponents_fwd=e_fwd,
         exponents_bwd=e_bwd,
+        reversible=reversible,
     )
 
 

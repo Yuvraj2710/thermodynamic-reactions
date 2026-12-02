@@ -65,3 +65,36 @@ def test_phosphate_cascade_matrix():
     # H+ is produced by all three steps
     h_idx = names.index("H+")
     np.testing.assert_allclose(S[h_idx, :], [1.0, 1.0, 1.0])
+
+
+# ── one-way reactions ─────────────────────────────────────────
+
+def test_one_way_arrow_has_no_backward_term():
+    p = parse_reaction("2 A + B -> C")
+    assert not p.reversible
+    np.testing.assert_array_equal(p.stoichiometry, [-2.0, -1.0, 1.0])
+    np.testing.assert_array_equal(p.exponents_fwd, [2.0, 1.0, 0.0])
+    np.testing.assert_array_equal(p.exponents_bwd, [0.0, 0.0, 0.0])
+
+
+def test_reversible_arrows_stay_reversible():
+    for arrow in ["<->", "<=>", "<==>"]:
+        assert parse_reaction(f"A {arrow} B").reversible
+
+
+def test_anion_before_a_one_way_arrow():
+    # The '-' of a charge must not be read as part of the arrow.
+    assert parse_reaction("Ac- -> X").species_names == ["Ac-", "X"]
+    assert parse_reaction("Ac-->X").species_names == ["Ac-", "X"]
+
+
+def test_two_arrows_are_rejected():
+    with pytest.raises(ValueError, match="Expected exactly one"):
+        parse_reaction("A -> B -> C")
+
+
+def test_one_way_reaction_in_the_matrix_has_no_backward_exponents():
+    _, S, E_fwd, E_bwd = build_stoichiometry_matrix(["A <-> B", "B -> C"])
+    np.testing.assert_array_equal(E_bwd[:, 0], [0.0, 1.0, 0.0])
+    np.testing.assert_array_equal(E_bwd[:, 1], [0.0, 0.0, 0.0])
+    np.testing.assert_array_equal(S[:, 1], [0.0, -1.0, 1.0])
