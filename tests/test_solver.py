@@ -478,3 +478,19 @@ def test_inconsistent_cycle_has_no_equilibrium_and_raises():
     ])
     with pytest.raises(ConvergenceError):
         solve_equilibrium(model, c0={"A": 1.0})
+
+
+def test_documented_one_way_enzymatic_reaction():
+    # Docs: EnzymaticReaction("S -> P", ...) with Vmax = 1 mol/(m3 s), Km = 200
+    # mol/m3 and S0 = 600 mol/m3. Michaelis-Menten integrates to
+    # t = (S0 - S + Km ln(S0 / S)) / Vmax, leaving S = 0.547 mol/m3 at 2000 s.
+    model = ReactionModel([Component("S"), Component("P")], [
+        EnzymaticReaction("S -> P", rate=MichaelisMenten(Vmax=1.0, Km=200.0, substrate="S")),
+    ])
+    sol = simulate(model, c0={"S": 600.0}, t_span=(0.0, 2000.0))
+    s, p = sol.y
+
+    assert np.all(np.diff(s) <= 1e-9)
+    np.testing.assert_allclose(s + p, 600.0, rtol=1e-8)
+    expected = (600.0 - s[-1] + 200.0 * np.log(600.0 / s[-1])) / 1.0
+    assert expected == pytest.approx(2000.0, rel=1e-5)

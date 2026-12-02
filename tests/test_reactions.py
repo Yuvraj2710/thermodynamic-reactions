@@ -249,3 +249,32 @@ def test_check_conservation_finds_isomerization_invariant(ab_components):
     # A + B is conserved -> exactly one invariant involving both species
     assert len(reports) == 1
     assert set(reports[0].components) == {"A", "B"}
+
+
+# ── one-way reactions ─────────────────────────────────────────
+
+def test_one_way_mass_action_has_no_backward_rate(ab_components):
+    rxn = MassActionReaction("A -> B", kf=2.0)
+    model = ReactionModel(ab_components, [rxn])
+    state = model.make_state({"A": 10.0, "B": 999.0})
+    aux = model.make_aux(state)
+    assert not rxn.reversible
+    assert rxn.flux(state, aux, 298.15) == pytest.approx(20.0)
+
+
+def test_one_way_mass_action_rejects_a_backward_rate():
+    with pytest.raises(ValueError, match="one-way"):
+        MassActionReaction("A -> B", kf=2.0, kr=0.5)
+
+
+def test_reversible_mass_action_needs_a_backward_rate():
+    with pytest.raises(ValueError, match="needs kr"):
+        MassActionReaction("A <-> B", kf=2.0)
+
+
+def test_thermodynamic_reaction_cannot_be_one_way():
+    # k_r = k_f / K makes it reversible by construction.
+    with pytest.raises(ValueError, match="reversible by construction"):
+        ThermodynamicReaction("A -> B", mode="kinetic",
+                              equilibrium_constant=EquilibriumConstant(4.0),
+                              rate_constant=RateConstantFixed(1.0))
