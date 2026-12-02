@@ -1,0 +1,251 @@
+import numpy as np
+import pytest
+
+from reactions.activity import ActivityCoefficientCustom
+from reactions.core import Component
+from reactions.equilibrium import EquilibriumConstant, EquilibriumConstantVantHoff
+from reactions.rate_constants import RateConstantArrhenius, RateConstantFixed
+from reactions.rate_laws import HillRate, MichaelisMenten
+from reactions.reactions import (
+    EnzymaticReaction,
+    MassActionReaction,
+    ReactionModel,
+    ThermodynamicReaction,
+)
+
+
+@pytest.fixture
+def ab_components():
+    return [Component("A"), Component("B")]
+
+
+# ── mass action ───────────────────────────────────────────────
+
+def test_mass_action_flux_sign_and_magnitude(ab_components):
+    rxn = MassActionReaction("A <-> B", kf=2.0, kr=1.0)
+    model = ReactionModel(ab_components, [rxn])
+    state = model.make_state({"A": 10.0, "B": 4.0})
+    aux = model.make_aux(state)
+    # 2*10 - 1*4 = 16
+    assert rxn.flux(state, aux, 298.15) == pytest.approx(16.0)
+
+
+def test_mass_action_irreversible_with_zero_kr(ab_components):
+    rxn = MassActionReaction("A <-> B", kf=2.0, kr=0.0)
+    model = ReactionModel(ab_components, [rxn])
+    state = model.make_state({"A": 10.0, "B": 999.0})
+    aux = model.make_aux(state)
+    assert rxn.flux(state, aux, 298.15) == pytest.approx(20.0)
+
+
+def test_mass_action_accepts_rate_constant_objects(ab_components):
+    rxn = MassActionReaction(
+        "A <-> B",
+        kf=RateConstantArrhenius(A=1e4, Ea=10e3),
+        kr=RateConstantFixed(1.0),
+    )
+    model = ReactionModel(ab_components, [rxn])
+    state = model.make_state({"A": 1.0, "B": 0.0})
+    aux = model.make_aux(state)
+    hot = rxn.flux(state, aux, 350.0)
+    cold = rxn.flux(state, aux, 300.0)
+    assert hot > cold
+
+
+# ── thermodynamic consistency ─────────────────────────────────
+
+def test_thermodynamic_reaction_enforces_detailed_balance(ab_components):
+    # At equilibrium composition the net flux must vanish
+    K = 4.0
+    rxn = ThermodynamicReaction(
+        "A <-> B",
+        mode="kinetic",
+        equilibrium_constant=EquilibriumConstant(K),
+        rate_constant=RateConstantFixed(2000.0),
+    )
+    model = ReactionModel(ab_components, [rxn])
+    state = model.make_state({"A": 200.0, "B": 800.0})
+    aux = model.make_aux(state)
+    assert rxn.flux(state, aux, 298.15) == pytest.approx(0.0, abs=1e-12)
+
+
+def test_thermodynamic_consistency_holds_across_temperatures(ab_components):
+    # k_r = k_f / K(T) must hold at every temperature
+    K_model = EquilibriumConstantVantHoff(dH=-20e3, dS=-50.0)
+    kf_model = RateConstantArrhenius(A=1e10, Ea=40e3)
+    rxn = ThermodynamicReaction(
+        "A <-> B",
+        mode="kinetic",
+        equilibrium_constant=K_model,
+        rate_constant=kf_model,
+    )
+    model = ReactionModel(ab_components, [rxn])
+
+    for T in (280.0, 298.15, 320.0, 350.0):
+        K = K_model.K(T)
+        # equilibrium composition for this K, total 1000
+        c_A = 1000.0 / (1.0 + K)
+        c_B = 1000.0 - c_A
+        state = model.make_state({"A": c_A, "B": c_B}, T=T)
+        aux = model.make_aux(state)
+        assert rxn.flux(state, aux, T) == pytest.approx(0.0, abs=1e-9)
+
+
+def test_kinetic_mode_requires_rate_constant():
+    with pytest.raises(ValueError, match="rate_constant is required"):
+        ThermodynamicReaction(
+            "A <-> B",
+            mode="kinetic",
+            equilibrium_constant=EquilibriumConstant(1.0),
+        )
+
+
+def test_invalid_mode_raises():
+    with pytest.raises(ValueError, match="mode must be"):
+        ThermodynamicReaction(
+            "A <-> B",
+            mode="bogus",
+            equilibrium_constant=EquilibriumConstant(1.0),
+        )
+
+
+def test_equilibrium_residual_vanishes_at_equilibrium(ab_components):
+    rxn = ThermodynamicReaction(
+        "A <-> B",
+        mode="equil",
+        equilibrium_constant=EquilibriumConstant(4.0),
+    )
+    model = ReactionModel(ab_components, [rxn])
+    state = model.make_state({"A": 200.0, "B": 800.0})
+    aux = model.make_aux(state)
+    assert rxn.equilibrium_residual(state, aux, 298.15) == pytest.approx(0.0, abs=1e-12)
+
+
+def test_activity_coefficients_shift_the_residual(ab_components):
+    rxn = ThermodynamicReaction(
+        "A <-> B",
+        mode="equil",
+        equilibrium_constant=EquilibriumConstant(4.0),
+    )
+    custom = ActivityCoefficientCustom(lambda s, a, z: np.array([1.0, 0.7]))
+    model = ReactionModel(ab_components, [rxn], activity_coefficient=custom)
+    state = model.make_state({"A": 200.0, "B": 800.0})
+    aux = model.make_aux(state)
+    # ideal equilibrium is no longer the non-ideal equilibrium
+    assert rxn.equilibrium_residual(state, aux, 298.15) != pytest.approx(0.0, abs=1e-6)
+
+
+# ── enzyme kinetics ───────────────────────────────────────────
+
+def test_michaelis_menten_half_saturation():
+    S = Component("S")
+    P = Component("P")
+    rate = MichaelisMenten(Vmax=10.0, Km=5.0, substrate="S")
+    rxn = EnzymaticReaction("S <-> P", rate=rate)
+    model = ReactionModel([S, P], [rxn])
+    state = model.make_state({"S": 5.0, "P": 0.0})
+    aux = model.make_aux(state)
+    assert rxn.flux(state, aux, 298.15) == pytest.approx(5.0)
+
+
+def test_michaelis_menten_saturates():
+    S = Component("S")
+    P = Component("P")
+    rate = MichaelisMenten(Vmax=10.0, Km=5.0, substrate="S")
+    rxn = EnzymaticReaction("S <-> P", rate=rate)
+    model = ReactionModel([S, P], [rxn])
+    state = model.make_state({"S": 1e6, "P": 0.0})
+    aux = model.make_aux(state)
+    assert rxn.flux(state, aux, 298.15) == pytest.approx(10.0, rel=1e-4)
+
+
+def test_hill_rate_reduces_to_michaelis_menten_at_n_one():
+    S = Component("S")
+    P = Component("P")
+    model_mm = ReactionModel(
+        [S, P], [EnzymaticReaction("S <-> P", rate=MichaelisMenten(10.0, 5.0, "S"))]
+    )
+    model_hill = ReactionModel(
+        [S, P], [EnzymaticReaction("S <-> P", rate=HillRate(10.0, 5.0, 1.0, "S"))]
+    )
+    state = model_mm.make_state({"S": 3.0, "P": 0.0})
+    aux = model_mm.make_aux(state)
+    mm = model_mm.reactions[0].flux(state, aux, 298.15)
+    hill = model_hill.reactions[0].flux(state, aux, 298.15)
+    assert hill == pytest.approx(mm)
+
+
+def test_enzymatic_reaction_rejects_equilibrium_mode():
+    S = Component("S")
+    P = Component("P")
+    rxn = EnzymaticReaction("S <-> P", rate=MichaelisMenten(10.0, 5.0, "S"))
+    model = ReactionModel([S, P], [rxn])
+    state = model.make_state({"S": 1.0, "P": 0.0})
+    aux = model.make_aux(state)
+    with pytest.raises(NotImplementedError):
+        rxn.equilibrium_residual(state, aux, 298.15)
+
+
+# ── ReactionModel assembly ────────────────────────────────────
+
+def test_stoichiometry_matrix_assembly():
+    A, B, C = Component("A"), Component("B"), Component("C")
+    r1 = MassActionReaction("A <-> B", kf=1.0, kr=1.0)
+    r2 = MassActionReaction("B <-> C", kf=1.0, kr=1.0)
+    model = ReactionModel([A, B, C], [r1, r2])
+    assert model.S.shape == (3, 2)
+    np.testing.assert_allclose(model.S, [[-1.0, 0.0], [1.0, -1.0], [0.0, 1.0]])
+
+
+def test_source_term_conserves_total_for_isomerization(ab_components):
+    rxn = MassActionReaction("A <-> B", kf=2.0, kr=1.0)
+    model = ReactionModel(ab_components, [rxn])
+    f = model.source_term(np.array([10.0, 4.0]), 298.15)
+    # A and B interconvert, so the total rate of change is zero
+    assert f.sum() == pytest.approx(0.0, abs=1e-12)
+    assert f[0] < 0 and f[1] > 0
+
+
+def test_make_state_from_dict_maps_species_by_name():
+    A, B = Component("A"), Component("B")
+    model = ReactionModel([A, B], [MassActionReaction("A <-> B", kf=1.0, kr=1.0)])
+    state = model.make_state({"B": 7.0})
+    np.testing.assert_allclose(state.c, [0.0, 7.0])
+
+
+def test_make_aux_computes_ionic_strength_and_gamma():
+    na = Component("Na+", charge=+1)
+    cl = Component("Cl-", charge=-1)
+    rxn = MassActionReaction("Na+ <-> Cl-", kf=0.0, kr=0.0)
+    model = ReactionModel([na, cl], [rxn])
+    state = model.make_state({"Na+": 150.0, "Cl-": 150.0})
+    aux = model.make_aux(state)
+    assert aux.I == pytest.approx(150.0)
+    np.testing.assert_allclose(aux.gamma, 1.0)  # ideal by default
+
+
+def test_multi_species_component_flattens_into_species_list():
+    from reactions.core import Solute
+
+    phosphate = Component("phosphate", species=[
+        Solute("H3PO4", charge=0),
+        Solute("H2PO4-", charge=-1),
+    ])
+    h = Component("H+", charge=+1)
+    rxn = ThermodynamicReaction(
+        "H3PO4 <-> H2PO4- + H+",
+        mode="equil",
+        equilibrium_constant=EquilibriumConstant(1e-3),
+    )
+    model = ReactionModel([phosphate, h], [rxn])
+    assert model.species_names == ["H3PO4", "H2PO4-", "H+"]
+    np.testing.assert_allclose(model.charges, [0.0, -1.0, 1.0])
+
+
+def test_check_conservation_finds_isomerization_invariant(ab_components):
+    rxn = MassActionReaction("A <-> B", kf=1.0, kr=1.0)
+    model = ReactionModel(ab_components, [rxn])
+    reports = model.check_conservation()
+    # A + B is conserved -> exactly one invariant involving both species
+    assert len(reports) == 1
+    assert set(reports[0].components) == {"A", "B"}
