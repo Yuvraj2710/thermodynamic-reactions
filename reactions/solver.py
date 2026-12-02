@@ -13,6 +13,11 @@ from .reactions import ReactionModel
 DIFF_STEP = 1e-5       # central-difference step in ln(c), scaled by max(1, |ln c|)
 MAX_LOG_STEP = 10.0    # largest Newton step in ln(c), i.e. a factor of e^10 per iteration
 
+# simulate() with equilibrium reactions
+TRACE = 1e-30          # mol/m³ starting level of a species absent from c0
+INNER_TOL = 1e-12      # equilibrium solve inside each right-hand side, kept well
+INNER_MAX_ITER = 100   # below the integrator's own tolerances
+
 
 class ConvergenceError(RuntimeError):
     """Raised when the equilibrium solver cannot meet its tolerance."""
@@ -234,11 +239,18 @@ def simulate(
     atol: float = 1e-10,
     method: str = "Radau",
 ):
-    """Integrate kinetic reactions forward in time.
+    """Integrate the reactions forward in time.
+
+    Kinetic reactions are integrated at their rates. Equilibrium reactions are
+    held as algebraic constraints at every time: their composition follows the
+    totals they conserve and K(T) at that moment, with no lag.
 
     Parameters:
         model: assembled ReactionModel
-        c0: initial concentrations [mol/m³]
+        c0: initial concentrations [mol/m³]. With equilibrium reactions present
+            they need not satisfy them: the start is moved onto the equilibria,
+            keeping the conserved totals, and an absent species starts at a
+            trace level of 1e-30 mol/m³.
         t_span: (t_start, t_end) in seconds
         T: temperature — float for constant, callable t→T for a programme
         prescribed: species held at fixed or time-varying concentrations
@@ -248,6 +260,10 @@ def simulate(
 
     Returns:
         scipy OdeResult with .t (times) and .y (concentrations, shape n_species x n_points)
+
+    Raises:
+        ConvergenceError: if the equilibrium constraints cannot be solved at some
+            point of the integration.
     """
     T_val = T if T is not None else model.default_T
     prescribed = prescribed or {}
@@ -262,6 +278,15 @@ def simulate(
         if name in model.species_index:
             prescribed_indices[model.species_index[name]] = val
 
+    t_eval = np.linspace(t_span[0], t_span[1], n_points)
+
+    eq_reactions = [j for j, _ in model.equilibrium_rows()]
+    if eq_reactions:
+        return _simulate_with_equilibria(
+            model, c_init, prescribed_indices, T_val, eq_reactions,
+            t_span, t_eval, rtol, atol, method,
+        )
+
     def rhs(t, c):
         current_T = T_val(t) if callable(T_val) else T_val
 
@@ -275,8 +300,6 @@ def simulate(
 
         return dc_dt
 
-    t_eval = np.linspace(t_span[0], t_span[1], n_points)
-
     result = solve_ivp(
         rhs,
         t_span,
@@ -287,5 +310,93 @@ def simulate(
         atol=atol,
         dense_output=True,
     )
+
+    return result
+
+
+def _simulate_with_equilibria(
+    model: ReactionModel,
+    c_init: np.ndarray,
+    prescribed_indices: dict,
+    T_val: Union[float, Callable[[float], float]],
+    eq_reactions: list[int],
+    t_span: tuple[float, float],
+    t_eval: np.ndarray,
+    rtol: float,
+    atol: float,
+    method: str,
+):
+    """Integrates kinetic reactions while holding equilibrium reactions as constraints.
+
+    The fluxes of the equilibrium reactions are unknown, but they cannot change
+    the totals the equilibrium sub-system conserves. Those totals are the state
+    the integrator advances, driven by the kinetic reactions alone, and the full
+    composition is recovered from them at every evaluation by solving the
+    equilibrium constraints, exactly as solve_equilibrium does.
+    """
+    free = [i for i in range(model.n_species) if i not in prescribed_indices]
+    # As in solve_equilibrium, a prescribed species is buffered from outside and
+    # takes part in no conservation law.
+    moieties = _moiety_basis(model.S[np.ix_(free, eq_reactions)])
+
+    # A total made only of non-negative amounts cannot be negative, but the
+    # integrator's own iterations can overshoot a total that sits at trace
+    # level. Those totals are held at the trace level instead.
+    nonnegative = np.all(moieties >= 0.0, axis=0)
+    floor = TRACE * moieties.sum(axis=0)
+
+    def temperature(t: float) -> float:
+        return T_val(t) if callable(T_val) else T_val
+
+    def with_prescribed(c: np.ndarray, t: float) -> np.ndarray:
+        c = c.copy()
+        for idx, val in prescribed_indices.items():
+            c[idx] = val(t) if callable(val) else val
+        return c
+
+    # The log-space solve needs positive concentrations, so an absent species
+    # starts at a trace level rather than at zero.
+    start = with_prescribed(np.maximum(c_init, TRACE), t_span[0])
+    totals_0 = moieties.T @ start[free]
+    guess = [start]
+
+    def composition(totals: np.ndarray, t: float) -> np.ndarray:
+        totals = np.where(nonnegative, np.maximum(totals, floor), totals)
+        # Each solve starts from the previous one, which the integrator keeps close.
+        c = _equilibrate(model, with_prescribed(guess[0], t), free, eq_reactions,
+                         moieties, totals, temperature(t), INNER_MAX_ITER, INNER_TOL)
+        guess[0] = c
+        return c
+
+    def rhs(t, totals):
+        c = composition(totals, t)
+        return moieties.T @ model.source_term(c, temperature(t))[free]
+
+    result = solve_ivp(
+        rhs,
+        t_span,
+        totals_0,
+        method=method,
+        t_eval=t_eval,
+        rtol=rtol,
+        atol=atol,
+        dense_output=True,
+    )
+
+    # Report concentrations, not the conserved totals the integrator advanced.
+    totals = result.y
+    result.y = np.zeros((model.n_species, result.t.size))
+    for k, t in enumerate(result.t):
+        result.y[:, k] = composition(totals[:, k], t)
+
+    if result.sol is not None:
+        sol_totals = result.sol
+
+        def sol(t):
+            if np.ndim(t) == 0:
+                return composition(sol_totals(t), t)
+            return np.column_stack([composition(sol_totals(tk), tk) for tk in t])
+
+        result.sol = sol
 
     return result
