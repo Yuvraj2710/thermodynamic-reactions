@@ -17,6 +17,13 @@ from .rate_constants import RateConstantBase
 from .rate_laws import RateBase
 from .stoichiometry import parse_reaction
 
+# Floor applied before taking a logarithm. It only has to turn an exact zero
+# into something finite: a species that takes no part in a reaction may be
+# absent, and its zero stoichiometric coefficient must not meet log(0). A
+# larger floor would clamp real trace concentrations and flatten the residual
+# below it, leaving the equilibrium solver blind to those species.
+_LOG_FLOOR = np.finfo(float).tiny
+
 
 class ReactionBase(ABC):
     """Base class for all reaction types."""
@@ -113,7 +120,7 @@ class MassActionReaction(ReactionBase):
         if kr == 0.0:
             raise ValueError("Cannot compute equilibrium residual with kr=0")
         K = kf / kr
-        ln_Q = np.sum(self.stoichiometry_vec * np.log(np.maximum(c, 1e-30)))
+        ln_Q = np.sum(self.stoichiometry_vec * np.log(np.maximum(c, _LOG_FLOOR)))
         return ln_Q - np.log(K)
 
 
@@ -165,7 +172,7 @@ class ThermodynamicReaction(ReactionBase):
     def equilibrium_residual(self, state: State, aux: AuxiliaryState, T: float) -> float:
         a = _activities(state.c, aux.gamma, aux.c_ref)
         K = self._K.K(T)
-        ln_Q = float(np.sum(self.stoichiometry_vec * np.log(np.maximum(a, 1e-30))))
+        ln_Q = float(np.sum(self.stoichiometry_vec * np.log(np.maximum(a, _LOG_FLOOR))))
         return ln_Q - np.log(K)
 
 

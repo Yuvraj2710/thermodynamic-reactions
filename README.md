@@ -172,12 +172,13 @@ reactions are added.
 
 ## Validation
 
-141 tests, including the reference cases:
+146 tests, including the reference cases:
 
 - `K = 4` with 1000 mol/m³ of A gives exactly 200/800
 - Davies `gamma(H+)` at `I = 150 mM`, 25 °C is 0.7600
 - van't Hoff `K` falls from 7.80 at 298.15 K to 4.497 at 320 K
-- phosphate's second apparent pKa moves from 7.198 to 6.721 at `I = 150 mM`
+- phosphate's apparent pKa values move from 2.148 / 7.198 / 12.35 to 1.910 / 6.721 /
+  11.635 at `I = 150 mM`
 - kinetic trajectories relax onto the independently solved equilibrium
 - conserved moieties from the null space match the expected mass balances
 

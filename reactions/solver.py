@@ -10,6 +10,13 @@ from scipy.linalg import null_space
 
 from .reactions import ReactionModel
 
+LOG_STEP = 1e-7        # finite-difference step in ln(c): a relative change of 1e-7 in c
+MAX_LOG_STEP = 10.0    # largest Newton step in ln(c), i.e. a factor of e^10 per iteration
+
+
+class ConvergenceError(RuntimeError):
+    """Raised when the equilibrium solver cannot meet its tolerance."""
+
 
 def solve_equilibrium(
     model: ReactionModel,
@@ -19,10 +26,14 @@ def solve_equilibrium(
     max_iter: int = 200,
     tol: float = 1e-10,
 ) -> dict[str, float]:
-    """Solve for equilibrium concentrations using Newton iteration in log-activity space.
+    """Solve for equilibrium concentrations by Newton iteration on y = ln(c).
 
-    The self-consistent loop: c → I → γ → apparent K → Newton step → repeat.
-    Uses backtracking line search for robustness.
+    Each equilibrium reaction contributes ln Q(a) - ln K(T) = 0, and the
+    conserved moieties of the equilibrium sub-system hold the totals present in
+    c0. Iterating on ln(c) keeps every concentration positive and lets a species
+    fall many orders of magnitude within a few steps, as an acid far from its
+    pKa requires. The self-consistent loop c -> I -> gamma -> apparent K is
+    closed inside every residual evaluation.
 
     Parameters:
         model: assembled ReactionModel
@@ -30,10 +41,16 @@ def solve_equilibrium(
         T: temperature [K] (defaults to model.default_T)
         prescribed: species held at fixed concentrations
         max_iter: maximum Newton iterations
-        tol: convergence tolerance on residual norm
+        tol: tolerance on the largest residual component. Equilibrium rows are
+            ln Q - ln K and conservation rows are relative to their conserved
+            total, so both are dimensionless.
 
     Returns:
         dict mapping species names to equilibrium concentrations [mol/m³]
+
+    Raises:
+        ConvergenceError: if the residual does not fall below tol, either within
+            max_iter iterations or because no step reduces it further.
     """
     T = T if T is not None else model.default_T
     prescribed = prescribed or {}
@@ -50,75 +67,106 @@ def solve_equilibrium(
             c[idx] = val
             prescribed_indices.add(idx)
 
-    # Each equilibrium reaction replaces the balance equation of one species
-    eq_reactions = model.equilibrium_rows()
-    constrained_species = {row for _, row in eq_reactions}
-
-    free_indices = [i for i in range(model.n_species) if i not in prescribed_indices]
-
+    eq_reactions = [j for j, _ in model.equilibrium_rows()]
     if not eq_reactions:
-        return {name: c[i] for i, name in enumerate(model.species_names)}
+        return _as_dict(model, c)
 
-    free = free_indices
+    free = [i for i in range(model.n_species) if i not in prescribed_indices]
     # Conserved moieties of the equilibrium sub-system, restricted to the free
     # species: a prescribed species is buffered from outside, so matter flows in
     # and out through it and it takes part in no conservation law.
-    S_eq = np.column_stack([model.S[:, j] for j, _ in eq_reactions])
-    moieties = null_space(S_eq[free, :].T)
+    moieties = null_space(model.S[np.ix_(free, eq_reactions)].T)
     targets = moieties.T @ c[free]
 
-    # Rows left over once each equilibrium has claimed one, in order
-    moiety_rows = [i for i in free if i not in constrained_species]
+    c = _equilibrate(model, c, free, eq_reactions, moieties, targets, T, max_iter, tol)
+    return _as_dict(model, c)
 
-    def residual_at(c_trial: np.ndarray) -> np.ndarray:
+
+def _as_dict(model: ReactionModel, c: np.ndarray) -> dict[str, float]:
+    return {name: c[i] for i, name in enumerate(model.species_names)}
+
+
+def _equilibrate(
+    model: ReactionModel,
+    c: np.ndarray,
+    free: list[int],
+    eq_reactions: list[int],
+    moieties: np.ndarray,
+    targets: np.ndarray,
+    T: float,
+    max_iter: int,
+    tol: float,
+) -> np.ndarray:
+    """Newton iteration on ln(c[free]) for the equilibrium sub-system.
+
+    The residual stacks one ln Q - ln K row per equilibrium reaction on top of
+    one row per conserved moiety. Returns the full concentration vector with the
+    free species at equilibrium.
+    """
+    c = c.copy()
+
+    # Conservation rows are taken relative to the size of their conserved total,
+    # which makes them dimensionless like the ln Q - ln K rows and holds a total
+    # of 1e-6 mol/m³ as tightly as one of 100.
+    scale = np.maximum(np.abs(targets), np.abs(moieties).T @ c[free])
+    scale = np.where(scale > 0.0, scale, 1.0)
+
+    def residual(y: np.ndarray) -> np.ndarray:
+        c_trial = c.copy()
+        c_trial[free] = np.exp(y)
         state = model.make_state(c_trial, T)
         aux = model.make_aux(state)
+        equilibrium = [model.reactions[j].equilibrium_residual(state, aux, T)
+                       for j in eq_reactions]
+        conservation = (moieties.T @ c_trial[free] - targets) / scale
+        return np.concatenate([equilibrium, conservation])
 
-        res = np.zeros(model.n_species)
-        for j, row in eq_reactions:
-            res[row] = model.reactions[j].equilibrium_residual(state, aux, T)
+    y = np.log(c[free])
+    r = residual(y)
+    norm = np.linalg.norm(r)
 
-        c_free = c_trial[free]
-        for n, row in enumerate(moiety_rows[: moieties.shape[1]]):
-            res[row] = float(moieties[:, n] @ c_free) - targets[n]
-
-        return res
-
-    residual = residual_at(c)
-    res_norm = np.linalg.norm(residual[free])
-
-    for _ in range(max_iter):
-        if res_norm < tol:
+    for iteration in range(max_iter):
+        if np.max(np.abs(r)) < tol:
             break
 
-        jac = np.zeros((len(free), len(free)))
-        for col, k in enumerate(free):
-            step = max(abs(c[k]), 1.0) * 1e-8
-            c_pert = c.copy()
-            c_pert[k] += step
-            jac[:, col] = (residual_at(c_pert)[free] - residual[free]) / step
+        # A step of LOG_STEP in y changes a concentration by the same relative
+        # amount whatever its size, so the derivative of a species at 1e-13 is
+        # as accurate as that of one at 100.
+        jac = np.empty((r.size, y.size))
+        for k in range(y.size):
+            y_pert = y.copy()
+            y_pert[k] += LOG_STEP
+            jac[:, k] = (residual(y_pert) - r) / LOG_STEP
 
-        try:
-            delta = np.linalg.solve(jac, -residual[free])
-        except np.linalg.LinAlgError:
-            break
+        step = np.linalg.lstsq(jac, -r, rcond=None)[0]
+        largest = np.max(np.abs(step))
+        if largest > MAX_LOG_STEP:
+            step *= MAX_LOG_STEP / largest
 
-        # Backtracking line search, staying in the positive orthant
         alpha = 1.0
-        for _ in range(40):
-            c_trial = c.copy()
-            c_trial[free] = c[free] + alpha * delta
-            if np.all(c_trial[free] > 0.0):
-                trial_res = residual_at(c_trial)
-                trial_norm = np.linalg.norm(trial_res[free])
-                if trial_norm < res_norm:
-                    c, residual, res_norm = c_trial, trial_res, trial_norm
-                    break
+        while alpha > 1e-10:
+            y_trial = y + alpha * step
+            r_trial = residual(y_trial)
+            norm_trial = np.linalg.norm(r_trial)
+            if norm_trial < (1.0 - 1e-4 * alpha) * norm:
+                break
             alpha *= 0.5
         else:
-            break
+            raise ConvergenceError(
+                f"solve_equilibrium stalled after {iteration} iterations: no step "
+                f"reduces the residual (largest component {np.max(np.abs(r)):.2e}, "
+                f"tolerance {tol:.0e})"
+            )
+        y, r, norm = y_trial, r_trial, norm_trial
 
-    return {name: c[i] for i, name in enumerate(model.species_names)}
+    if not np.max(np.abs(r)) < tol:
+        raise ConvergenceError(
+            f"solve_equilibrium did not converge in {max_iter} iterations "
+            f"(largest residual component {np.max(np.abs(r)):.2e}, tolerance {tol:.0e})"
+        )
+
+    c[free] = np.exp(y)
+    return c
 
 
 def simulate(
