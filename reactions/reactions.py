@@ -40,6 +40,9 @@ class ReactionBase(ABC):
     # solver differentiates it.
     logarithmic_residual: bool = True
 
+    def __repr__(self) -> str:
+        return f"{type(self).__name__}({self.stoichiometry_str!r})"
+
     def is_inert(self, T: float) -> bool:
         """True when the reaction cannot move at temperature T (every rate constant is zero).
 
@@ -460,6 +463,13 @@ class ReactionModel:
         for rxn in self.reactions:
             rxn.bind_species(self.species_names)
         self._build_stoichiometry_matrix()
+
+    def __repr__(self) -> str:
+        def count(n: int, noun: str) -> str:
+            return f"{n} {noun}" + ("" if n == 1 else "s")
+
+        return (f"ReactionModel({count(len(self.components), 'component')}, "
+                f"{count(len(self.reactions), 'reaction')}, {self.n_species} dynamic species)")
 
     def _build_species_map(self):
         """Build the flat species list and index map from components."""

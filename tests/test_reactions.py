@@ -318,3 +318,28 @@ def test_custom_equilibrium_residual_is_scale_free(ab_components):
 
     at_rest = model.make_state({"A": 200.0, "B": 800.0})
     assert small.equilibrium_residual(at_rest, model.make_aux(at_rest), 298.15) == pytest.approx(0.0, abs=1e-12)
+
+
+# ── printed summaries ─────────────────────────────────────────
+
+def test_documented_model_summary():
+    # Documented: the phosphate model with water prints as
+    # ReactionModel(4 components, 4 reactions, 7 dynamic species).
+    from reactions import common
+    model = ReactionModel(
+        [common.phosphate, common.H_plus, common.OH_minus, common.water],
+        [*common.phosphate_equilibria(), common.autoionization()],
+    )
+    assert repr(model) == "ReactionModel(4 components, 4 reactions, 7 dynamic species)"
+
+
+def test_summary_uses_the_singular_for_one():
+    model = ReactionModel([Component("A")], [MassActionReaction("A -> A", kf=1.0)])
+    assert repr(model) == "ReactionModel(1 component, 1 reaction, 1 dynamic species)"
+
+
+def test_reaction_prints_its_stoichiometry():
+    rxn = ThermodynamicReaction("HAc <-> Ac- + H+", mode="equil",
+                                equilibrium_constant=EquilibriumConstant(1.75e-5))
+    assert repr(rxn) == "ThermodynamicReaction('HAc <-> Ac- + H+')"
+    assert repr(MassActionReaction("A -> B", kf=1.0)) == "MassActionReaction('A -> B')"
