@@ -27,9 +27,12 @@ pip install -e .
 pytest
 ```
 
-Requires Python 3.10+, numpy and scipy. The integration tests for the compiled model
-additionally need `h5py` and a built solver binary, either on `PATH` or named by
-`SIMULATOR_CLI`; they skip themselves when it is not found.
+Requires Python 3.10+, numpy and scipy.
+
+The compiled reaction model in [`cpp/`](cpp/) builds into the open-source
+[CADET](https://github.com/cadet/cadet-core) column simulator; [`cpp/README.md`](cpp/README.md)
+has the steps. Its integration tests additionally need `h5py` and the built solver binary,
+either on `PATH` or named by `SIMULATOR_CLI`; they skip themselves when it is not found.
 
 ## Equilibrium speciation
 
