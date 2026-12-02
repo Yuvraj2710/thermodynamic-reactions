@@ -1,0 +1,173 @@
+# reactions
+
+Thermodynamically consistent reaction source terms for chromatography and reactor models,
+with a compiled C++ reaction model that runs them inside a column simulation.
+
+A reversible reaction has three rate parameters and only two degrees of freedom: the
+equilibrium constant fixes the ratio `k_f / k_r`. Fitting `k_f` and `k_r` independently
+lets a model drift away from detailed balance, and a model that can relax towards the
+wrong equilibrium will do so somewhere in a parameter sweep. Here `K` is the parameter and
+`k_r = k_f / K` is always derived, so consistency is structural rather than something a
+calibration can break.
+
+On top of that the rate law is written in activities rather than concentrations:
+
+```
+phi = k_f(T) * prod(a_i ^ e_fwd,i)  -  k_f(T)/K(T) * prod(a_i ^ e_bwd,i)
+a_i = gamma_i * c_i / c_ref,i
+```
+
+which is what makes an apparent pKa shift with the salt gradient instead of staying at its
+infinite-dilution value.
+
+## Install
+
+```sh
+pip install -e .
+pytest
+```
+
+Requires Python 3.10+, numpy and scipy. The integration tests for the compiled model
+additionally need `h5py` and a built solver binary, either on `PATH` or named by
+`SIMULATOR_CLI`; they skip themselves when it is not found.
+
+## Equilibrium speciation
+
+```python
+import reactions as rx
+
+model = rx.ReactionModel(
+    components=[rx.Component("A"), rx.Component("B")],
+    reactions=[rx.ThermodynamicReaction(
+        "A <-> B", mode="equil", equilibrium_constant=rx.EquilibriumConstant(4.0),
+    )],
+)
+
+rx.solve_equilibrium(model, c0={"A": 1000.0, "B": 0.0})
+# {'A': 200.0, 'B': 800.0}
+```
+
+`mode="equil"` turns the reaction into an algebraic constraint rather than a fast ODE,
+which is the right description for a proton transfer next to a transport timescale and
+avoids forcing the integrator through a stiff relaxation.
+
+## Kinetics with temperature dependence
+
+`K(T)` follows van't Hoff and `k_f(T)` follows Arrhenius; the backward constant is derived
+at every evaluation, so it tracks both.
+
+```python
+model = rx.ReactionModel(
+    components=[rx.Component("A"), rx.Component("B")],
+    reactions=[rx.ThermodynamicReaction(
+        "A <-> B", mode="kinetic",
+        equilibrium_constant=rx.EquilibriumConstantVantHoff(dH=-20e3, dS=-50.0),
+        rate_constant=rx.RateConstantArrhenius(A=1e6, Ea=20e3),
+    )],
+)
+
+result = rx.simulate(model, c0={"A": 1000.0, "B": 0.0}, t_span=(0.0, 100.0), T=310.0)
+```
+
+`T` may be a callable `T(t)` for a temperature programme. A scan will show the
+concentrations lagging the instantaneous equilibrium whenever the ramp outruns `k_f` —
+that lag is the physics, not a solver artefact.
+
+## Non-ideality
+
+An activity model plus an ionic strength model make the apparent equilibrium
+composition-dependent. Acetate at pH 4.76 in 150 mM salt:
+
+```python
+from reactions import common
+
+model = rx.ReactionModel(
+    components=[common.acetic_acid, rx.Component("H+", charge=+1)],
+    reactions=common.acetic_acid_equilibria(),
+    ionic_strength=rx.IonicStrengthBackground(I_bg=150.0),
+    activity_coefficient=rx.ActivityCoefficientDavies(),
+)
+```
+
+The ionic strength is resolved self-consistently: concentrations set `I`, `I` sets the
+activity coefficients, and those shift the equilibrium that determines the
+concentrations. `ActivityCoefficientDavies(epsilon_r=...)` makes the Debye-Hückel
+coefficient temperature dependent through the permittivity of the solvent.
+
+`reactions.common` carries literature data for water autoionization, acetate, phosphate,
+citrate, Tris, HEPES and MOPS — including the enthalpies, so a Tris buffer drifts with
+temperature the way a real one does.
+
+## Running it inside a column simulation
+
+`to_simulator_reaction` resolves the temperature dependence and emits the configuration
+group for the `THERMODYNAMIC_REACTION` model in [`cpp/`](cpp/):
+
+```python
+unit = config["model"]["unit_001"]
+unit["NREAC_LIQUID"] = 1
+unit["liquid_reaction_000"] = rx.to_simulator_reaction(model, T=310.0)
+```
+
+Component order in the solver's unit operation must match `model.species_names`.
+
+The transport solver has no energy balance, so temperature is a configuration value there
+rather than a state variable. All temperature dependence is therefore resolved on this side
+and handed over as plain numbers, which keeps one tested implementation of the
+thermodynamics instead of a second one in C++. See [`cpp/README.md`](cpp/README.md) for the
+build steps, the full field reference and the Jacobian derivation.
+
+Where a construct has no equivalent in the solver — an irreversible reaction, a
+Michaelis-Menten rate law, a custom activity model — the export raises and names the
+solver's reaction model to use instead.
+
+## What is in here
+
+| Module | Contents |
+|--------|----------|
+| `core` | `Species`, `Solute`, `Solvent`, `Component`, `State`, `AuxiliaryState` |
+| `stoichiometry` | reaction-string parser producing the stoichiometric matrix and exponents |
+| `equilibrium` | fixed, van't Hoff, van't Hoff with heat capacity, polynomial, tabulated, custom, `pKa` |
+| `rate_constants` | fixed, Arrhenius, polynomial, tabulated |
+| `ionic_strength` | ideal, background, fixed |
+| `activity` | ideal, extended Debye-Hückel, Davies, custom |
+| `rate_laws` | Michaelis-Menten, Hill, custom |
+| `reactions` | `MassActionReaction`, `ThermodynamicReaction`, `EnzymaticReaction`, `ReactionModel` |
+| `solver` | `solve_equilibrium`, `simulate` |
+| `formulation` | `Solution`, turning a buffer recipe into initial and prescribed concentrations |
+| `common` | buffer systems with published thermodynamic data |
+| `simulator` | `to_simulator_reaction` |
+
+The C++ reaction model and the patch that registers it live in [`cpp/`](cpp/).
+
+Concentrations are in mol/m³ throughout, matching the solver. Solutes use the Henry
+convention with `c_ref = 1000 mol/m³`; solvents use the Raoult convention with `c_ref` from
+the density, so a solvent sits near unit activity instead of near 10⁵.
+
+A `Component` is the conserved entity and a `Species` is one of its forms — phosphate is
+one component with four protonation states. Conservation laws are derived as the left null
+space of the stoichiometric matrix rather than being declared, so they stay correct when
+reactions are added.
+
+## Validation
+
+139 tests, including the reference cases:
+
+- `K = 4` with 1000 mol/m³ of A gives exactly 200/800
+- Davies `gamma(H+)` at `I = 150 mM`, 25 °C is 0.7600
+- van't Hoff `K` falls from 7.80 at 298.15 K to 4.497 at 320 K
+- phosphate's second apparent pKa moves from 7.198 to 6.721 at `I = 150 mM`
+- kinetic trajectories relax onto the independently solved equilibrium
+- conserved moieties from the null space match the expected mass balances
+
+The C++ model is checked separately against the solver's own machinery: bit-identical to
+its `MASS_ACTION_LAW` model in the ideal limit with `c_ref = 1`, analytic Jacobian matching
+automatic differentiation to ~1e-16, and steady states agreeing with the Python equilibrium
+solver through an exported configuration.
+
+## Scope
+
+This computes reaction source terms. Transport, discretisation and time integration belong
+to the transport solver — the point of the C++ model is to hand these terms to a solver
+that already does all of that well. Standalone `simulate` is for a well-mixed batch, useful
+for checking a mechanism before putting it in a column.
