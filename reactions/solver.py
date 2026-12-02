@@ -219,15 +219,22 @@ def _equilibrate(
 
         step = np.linalg.lstsq(jac, -r, rcond=None)[0]
         largest = np.max(np.abs(step))
+        shrink = 1.0
         if largest > MAX_LOG_STEP:
-            step *= MAX_LOG_STEP / largest
+            shrink = MAX_LOG_STEP / largest
+            step *= shrink
 
         alpha = 1.0
         while alpha > 1e-10:
             y_trial = y + alpha * step
             r_trial = residual(y_trial)
             norm_trial = np.linalg.norm(r_trial)
-            if norm_trial < (1.0 - 1e-4 * alpha) * norm:
+            # Sufficient decrease, measured against what this step promises. A
+            # step cut down to MAX_LOG_STEP promises only that fraction of the
+            # full Newton reduction; asking for the full one would refuse the
+            # steady e^10-per-step progress of a species climbing from trace
+            # level through a residual that is exponential in ln(c).
+            if norm_trial < (1.0 - 1e-4 * alpha * shrink) * norm:
                 break
             alpha *= 0.5
         else:
