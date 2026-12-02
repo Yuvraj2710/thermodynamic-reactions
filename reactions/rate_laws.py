@@ -89,3 +89,61 @@ class CustomRate(RateBase):
 
     def rate(self, state: State, aux: AuxiliaryState, species_index: dict[str, int]) -> float:
         return self._fn(state, aux, species_index)
+
+
+class ModulatorBase(ABC):
+    """A dimensionless factor that scales a rate law, such as an enzyme's active fraction."""
+
+    @abstractmethod
+    def factor(self, state: State, aux: AuxiliaryState, species_index: dict[str, int]) -> float:
+        """The factor at this state, typically between 0 and 1."""
+
+
+class BellModulator(ModulatorBase):
+    """Active fraction of an enzyme with two ionisable groups.
+
+    f = 1 / (1 + 10^(pKa1 - pH) + 10^(pH - pKa2))
+
+    The enzyme is active only in its intermediate protonation state, so f peaks
+    between pKa1 and pKa2 and falls off on both sides. pH is -log10 of the
+    proton activity a = γ c / c°, so an activity model's correction carries
+    through to the enzyme.
+
+    Parameters:
+        pKa1: the lower pKa, below which the enzyme is protonated and inactive
+        pKa2: the upper pKa, above which it is deprotonated and inactive
+        proton_species: name of the proton species
+    """
+
+    def __init__(self, pKa1: float, pKa2: float, proton_species: str = "H+"):
+        self.pKa1 = pKa1
+        self.pKa2 = pKa2
+        self.proton_species = proton_species
+
+    def factor(self, state: State, aux: AuxiliaryState, species_index: dict[str, int]) -> float:
+        i = species_index[self.proton_species]
+        a_h = aux.gamma[i] * state.c[i] / aux.c_ref[i]
+        if a_h <= 0.0:
+            return 0.0          # no protons at all: fully deprotonated and inactive
+        # 10^(pKa1 - pH) = a_h 10^pKa1 and 10^(pH - pKa2) = 10^-pKa2 / a_h
+        return 1.0 / (1.0 + a_h * 10.0**self.pKa1 + 10.0**(-self.pKa2) / a_h)
+
+
+class ModulatedRate(RateBase):
+    """A rate law scaled by a modulator: v = f(state) · v_base(state).
+
+    The usual case is an enzyme whose maximum rate depends on pH:
+    ModulatedRate(MichaelisMenten(...), BellModulator(pKa1, pKa2)).
+    """
+
+    def __init__(self, base_rate: RateBase, modulator: ModulatorBase):
+        self.base_rate = base_rate
+        self.modulator = modulator
+
+    def rate(self, state: State, aux: AuxiliaryState, species_index: dict[str, int]) -> float:
+        return (self.modulator.factor(state, aux, species_index)
+                * self.base_rate.rate(state, aux, species_index))
+
+    # gradient() stays None: the modulator depends on the proton activity,
+    # which also moves with the ionic strength, so the model differences the
+    # whole rate and captures that coupling.

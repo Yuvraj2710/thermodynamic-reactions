@@ -202,3 +202,16 @@ def test_c_dot_does_not_enter():
     c = np.array([500.0, 200.0])
     np.testing.assert_array_equal(model.jacobian(c, np.array([3.0, -7.0]), 298.15),
                                   model.jacobian(c, None, 298.15))
+
+
+def test_modulated_rate_falls_back_to_differences():
+    # The modulator reads the proton activity, which moves with the ionic strength.
+    rate = rx.ModulatedRate(rx.MichaelisMenten(Vmax=1.0, Km=200.0, substrate="S"),
+                            rx.BellModulator(5.5, 8.5))
+    model = rx.ReactionModel(
+        [rx.Component("S"), rx.Component("P"), rx.Component("H+", charge=+1)],
+        [rx.EnzymaticReaction("S -> P", rate=rate)],
+        ionic_strength=rx.IonicStrengthBackground(I_bg=150.0),
+        activity_coefficient=rx.ActivityCoefficientDavies(),
+    )
+    assert_matches_fd(model, [50.0, 10.0, 1e-4])
