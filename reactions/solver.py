@@ -8,6 +8,7 @@ import numpy as np
 from scipy.integrate import solve_ivp
 from scipy.linalg import null_space
 
+from .core import Solvent, State
 from .reactions import ReactionModel
 
 DIFF_STEP = 1e-5       # central-difference step in ln(c), scaled by max(1, |ln c|)
@@ -288,12 +289,17 @@ def simulate(
     rtol: float = 1e-8,
     atol: float = 1e-10,
     method: str = "Radau",
+    solvent_composition: Optional[dict[str, Union[float, Callable[[float], float]]]] = None,
 ):
     """Integrate the reactions forward in time.
 
     Kinetic reactions are integrated at their rates. Equilibrium reactions are
     held as algebraic constraints at every time: their composition follows the
     totals they conserve and K(T) at that moment, with no lag.
+
+    Giving solvent_composition turns on the energy balance of an adiabatic
+    batch: temperature becomes a state, starting from T, and follows
+    ρC_p(t) dT/dt = -Σ_j ΔrH_j(T) φ_j(c, T), with ρC_p from the solvent mixture.
 
     Parameters:
         model: assembled ReactionModel
@@ -307,13 +313,21 @@ def simulate(
         n_points: number of output time points
         rtol, atol: tolerances for the ODE solver
         method: integration method (default "Radau" for stiff systems)
+        solvent_composition: volume fraction of each solvent, by component or
+            species name, as a number or a callable t -> fraction. Each solvent
+            needs a molar mass, density and heat capacity. Turns on the energy
+            balance, which then needs every reaction's enthalpy.
 
     Returns:
-        scipy OdeResult with .t (times) and .y (concentrations, shape n_species x n_points)
+        scipy OdeResult with .t (times), .y (concentrations, shape n_species x
+        n_points) and ["T"], the temperature at each time.
 
     Raises:
         ConvergenceError: if the equilibrium constraints cannot be solved at some
             point of the integration.
+        ValueError: for an energy balance with a temperature programme, a reaction
+            of unknown enthalpy, or a solvent without a heat capacity.
+        NotImplementedError: for an energy balance with equilibrium-mode reactions.
     """
     T_val = T if T is not None else model.default_T
     prescribed = prescribed or {}
@@ -330,12 +344,20 @@ def simulate(
 
     t_eval = np.linspace(t_span[0], t_span[1], n_points)
 
+    if solvent_composition is not None:
+        return _simulate_with_energy_balance(
+            model, c_init, prescribed_indices, T_val, solvent_composition,
+            t_span, t_eval, rtol, atol, method,
+        )
+
     eq_reactions = [j for j, _ in model.equilibrium_rows()]
     if eq_reactions:
-        return _simulate_with_equilibria(
+        result = _simulate_with_equilibria(
             model, c_init, prescribed_indices, T_val, eq_reactions,
             t_span, t_eval, rtol, atol, method,
         )
+        result["T"] = _temperatures(T_val, result.t)
+        return result
 
     def rhs(t, c):
         current_T = T_val(t) if callable(T_val) else T_val
@@ -360,7 +382,139 @@ def simulate(
         atol=atol,
         dense_output=True,
     )
+    result["T"] = _temperatures(T_val, result.t)
 
+    return result
+
+
+def _temperatures(T_val: Union[float, Callable[[float], float]], times: np.ndarray) -> np.ndarray:
+    """The prescribed temperature at each output time."""
+    if callable(T_val):
+        return np.array([T_val(t) for t in times], dtype=float)
+    return np.full(times.size, float(T_val))
+
+
+def _solvent_heat_capacities(model: ReactionModel, composition: dict) -> list[tuple]:
+    """(volume fraction, ρ/M · C_p) for each solvent named in the composition."""
+    by_name = {}
+    for comp in model.components:
+        solvents = [sp for sp in comp.species if isinstance(sp, Solvent)]
+        if solvents:
+            by_name[comp.name] = solvents[0]
+        for sp in solvents:
+            by_name[sp.name] = sp
+
+    entries = []
+    for name, fraction in composition.items():
+        solvent = by_name.get(name)
+        if solvent is None:
+            raise ValueError(
+                f"{name!r} in solvent_composition is not a solvent of this model; add "
+                "it as a component whose species is a Solvent."
+            )
+        if solvent.heat_capacity is None:
+            raise ValueError(
+                f"Solvent {name!r} has no heat_capacity, which the energy balance "
+                "needs [J/(mol K)]."
+            )
+        entries.append((fraction, solvent.density / solvent.molar_mass * solvent.heat_capacity))
+    return entries
+
+
+def _simulate_with_energy_balance(
+    model: ReactionModel,
+    c_init: np.ndarray,
+    prescribed_indices: dict,
+    T0: Union[float, Callable[[float], float]],
+    solvent_composition: dict,
+    t_span: tuple[float, float],
+    t_eval: np.ndarray,
+    rtol: float,
+    atol: float,
+    method: str,
+):
+    """Integrates the kinetic reactions together with an adiabatic energy balance.
+
+    Temperature is the last state, and ρC_p dT/dt = -Σ_j ΔrH_j(T) φ_j(c, T):
+    the heat a reaction releases per mole times how fast it runs, spread over
+    the heat capacity of the solvent mixture at that moment.
+    """
+    if callable(T0):
+        raise ValueError(
+            "With solvent_composition the temperature is a state of the energy "
+            "balance, so T must be its initial value, not a programme."
+        )
+    if model.equilibrium_rows():
+        raise NotImplementedError(
+            "The energy balance does not include equilibrium-mode reactions yet: "
+            "their heat depends on how fast each equilibrium shifts, which the "
+            "constraint does not provide. Use mode='kinetic' with a fast rate "
+            "constant for them."
+        )
+
+    kinetic = [j for j, rxn in enumerate(model.reactions) if rxn.mode == "kinetic"]
+    unknown = [model.reactions[j].stoichiometry_str for j in kinetic
+               if model.reactions[j].reaction_enthalpy(T0) is None]
+    if unknown:
+        raise ValueError(
+            f"The energy balance needs every reaction's enthalpy, but none is known "
+            f"for {unknown}. Give such a reaction enthalpy=... [J/mol]."
+        )
+
+    solvents = _solvent_heat_capacities(model, solvent_composition)
+
+    def fraction(value, t):
+        return value(t) if callable(value) else value
+
+    total = sum(fraction(value, t_span[0]) for value in solvent_composition.values())
+    if abs(total - 1.0) > 1e-6:
+        raise ValueError(f"Solvent volume fractions must sum to 1, but sum to {total}.")
+
+    def heat_capacity(t: float) -> float:
+        return sum(fraction(value, t) * per_volume for value, per_volume in solvents)
+
+    n = model.n_species
+
+    def rhs(t, y):
+        c = y[:n].copy()
+        T = y[n]
+        for idx, val in prescribed_indices.items():
+            c[idx] = val(t) if callable(val) else val
+        state = State(c=c, T=T, species_names=list(model.species_names))
+        aux = model.make_aux(state)
+
+        dc_dt = np.zeros(n)
+        heat = 0.0
+        for j in kinetic:
+            rxn = model.reactions[j]
+            flux = rxn.flux(state, aux, T)
+            dc_dt += model.S[:, j] * flux
+            heat -= rxn.reaction_enthalpy(T) * flux
+        for idx in prescribed_indices:
+            dc_dt[idx] = 0.0
+        return np.append(dc_dt, heat / heat_capacity(t))
+
+    result = solve_ivp(
+        rhs,
+        t_span,
+        np.append(c_init, float(T0)),
+        method=method,
+        t_eval=t_eval,
+        rtol=rtol,
+        atol=atol,
+        dense_output=True,
+    )
+
+    # Concentrations stay in .y, as everywhere else; the temperature moves to ["T"].
+    result["T"] = result.y[n].copy()
+    result.y = result.y[:n]
+    if result.sol is not None:
+        full = result.sol
+
+        def sol(t):
+            return full(t)[:n]
+
+        result.sol = sol
     return result
 
 
