@@ -2,8 +2,8 @@ import numpy as np
 import pytest
 
 from reactions.activity import ActivityCoefficientCustom, ActivityCoefficientDavies
-from reactions.core import Component
-from reactions.equilibrium import EquilibriumConstant, EquilibriumConstantVantHoff
+from reactions.core import Component, Solute
+from reactions.equilibrium import EquilibriumConstant, EquilibriumConstantVantHoff, pKa
 from reactions.core import AuxiliaryState, State
 from reactions.ionic_strength import IonicStrengthBackground, IonicStrengthFixed
 from reactions.rate_constants import RateConstantFixed
@@ -308,3 +308,68 @@ def test_prescribed_species_stays_constant_during_simulation():
     )
     h_idx = model.species_index["H+"]
     np.testing.assert_allclose(sol.y[h_idx, :], 1e-4, rtol=1e-6)
+
+
+# ── equilibrium reactions inside simulate ─────────────────────
+
+def test_simulate_holds_an_equilibrium_reaction_throughout():
+    # Documented: A <-> B kinetic feeding B <-> C at equilibrium. C has to form
+    # alongside B, at c_B/c_C = 1/K = 1/3 at every output time.
+    A, B, C = Component("A"), Component("B"), Component("C")
+    model = ReactionModel([A, B, C], [
+        ThermodynamicReaction("A <-> B", mode="kinetic",
+                              equilibrium_constant=EquilibriumConstant(2.0),
+                              rate_constant=RateConstantFixed(0.05)),
+        ThermodynamicReaction("B <-> C", mode="equil",
+                              equilibrium_constant=EquilibriumConstant(3.0)),
+    ])
+    sol = simulate(model, c0={"A": 1.0}, t_span=(0.0, 100.0))
+
+    assert sol.success
+    c_a, c_b, c_c = sol.y
+    assert c_c[-1] > 1e-3
+    np.testing.assert_allclose(c_b[1:] / c_c[1:], 1.0 / 3.0, rtol=1e-8)
+    np.testing.assert_allclose(c_a + c_b + c_c, 1.0, rtol=1e-10)
+
+
+def test_simulate_with_only_equilibrium_reactions_stays_at_equilibrium(ab_equilibrium_model):
+    # With nothing kinetic the start is moved onto the equilibrium and stays.
+    sol = simulate(ab_equilibrium_model, c0={"A": 1000.0}, t_span=(0.0, 10.0))
+    np.testing.assert_allclose(sol.y[0], 200.0, rtol=1e-8)
+    np.testing.assert_allclose(sol.y[1], 800.0, rtol=1e-8)
+
+
+def test_equilibrium_follows_a_temperature_programme_without_lag():
+    # A finite-rate reaction lags a temperature ramp; an equilibrium reaction
+    # must sit at K(T(t)) at every output time.
+    A, B = Component("A"), Component("B")
+    K = EquilibriumConstantVantHoff(dH=-20e3, dS=-50.0)
+    model = ReactionModel([A, B], [
+        ThermodynamicReaction("A <-> B", mode="equil", equilibrium_constant=K),
+    ])
+
+    def ramp(t):
+        return 298.15 + 2.185 * t          # 298.15 K to 320 K over 10 s
+
+    sol = simulate(model, c0={"A": 1000.0}, t_span=(0.0, 10.0), T=ramp)
+
+    expected = np.array([K.K(ramp(t)) for t in sol.t])
+    np.testing.assert_allclose(sol.y[1] / sol.y[0], expected, rtol=1e-8)
+    np.testing.assert_allclose(sol.y[0] + sol.y[1], 1000.0, rtol=1e-10)
+
+
+def test_prescribed_species_with_an_equilibrium_inside_simulate():
+    # The pH-stat pattern over time: H+ held at pH 5 fixes the acetate ratio
+    # through its equilibrium, while the total acetate stays put.
+    acetic = Component("acetic", species=[Solute("HAc", charge=0), Solute("Ac-", charge=-1)])
+    model = ReactionModel([acetic, Component("H+", charge=+1)], [
+        ThermodynamicReaction("HAc <-> Ac- + H+", mode="equil",
+                              equilibrium_constant=pKa(4.756)),
+    ])
+    c_h = 10.0 ** -5.0 * 1000.0
+    sol = simulate(model, c0={"HAc": 100.0}, t_span=(0.0, 10.0), prescribed={"H+": c_h})
+
+    hac, ac, h = (sol.y[model.species_index[n]] for n in ("HAc", "Ac-", "H+"))
+    np.testing.assert_allclose(ac / hac, 10.0 ** (5.0 - 4.756), rtol=1e-8)
+    np.testing.assert_allclose(hac + ac, 100.0, rtol=1e-10)
+    np.testing.assert_allclose(h, c_h, rtol=1e-12)

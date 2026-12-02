@@ -76,6 +76,10 @@ result = rx.simulate(model, c0={"A": 1000.0, "B": 0.0}, t_span=(0.0, 100.0), T=3
 concentrations lagging the instantaneous equilibrium whenever the ramp outruns `k_f` —
 that lag is the physics, not a solver artefact.
 
+Kinetic and equilibrium reactions can share a model. `simulate` integrates the kinetic
+ones and holds every equilibrium reaction as a constraint at each time, so its
+composition follows `K(T(t))` with no lag at all.
+
 ## Non-ideality
 
 An activity model plus an ionic strength model make the apparent equilibrium
@@ -172,7 +176,7 @@ reactions are added.
 
 ## Validation
 
-146 tests, including the reference cases:
+150 tests, including the reference cases:
 
 - `K = 4` with 1000 mol/m³ of A gives exactly 200/800
 - Davies `gamma(H+)` at `I = 150 mM`, 25 °C is 0.7600
