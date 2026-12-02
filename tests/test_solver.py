@@ -7,8 +7,9 @@ from reactions.equilibrium import EquilibriumConstant, EquilibriumConstantVantHo
 from reactions.core import AuxiliaryState, State
 from reactions.ionic_strength import IonicStrengthBackground, IonicStrengthFixed
 from reactions.rate_constants import RateConstantFixed
-from reactions.rate_laws import MichaelisMenten
+from reactions.rate_laws import CustomRate, MichaelisMenten
 from reactions.reactions import (
+    CustomReaction,
     EnzymaticReaction,
     MassActionReaction,
     ReactionModel,
@@ -494,3 +495,43 @@ def test_documented_one_way_enzymatic_reaction():
     np.testing.assert_allclose(s + p, 600.0, rtol=1e-8)
     expected = (600.0 - s[-1] + 200.0 * np.log(600.0 / s[-1])) / 1.0
     assert expected == pytest.approx(2000.0, rel=1e-5)
+
+
+# ── custom reactions ──────────────────────────────────────────
+
+def test_custom_kinetic_reaction_integrates_its_rate():
+    # First-order decay written as a custom rate: c_A = 1000 exp(-0.1 t).
+    model = ReactionModel([Component("A"), Component("B")], [
+        CustomReaction("A -> B", rate=CustomRate(lambda s, a, idx: 0.1 * s.c[idx["A"]])),
+    ])
+    sol = simulate(model, c0={"A": 1000.0}, t_span=(0.0, 10.0))
+    np.testing.assert_allclose(sol.y[0], 1000.0 * np.exp(-0.1 * sol.t), rtol=1e-6)
+    np.testing.assert_allclose(sol.y[0] + sol.y[1], 1000.0, rtol=1e-10)
+
+
+@pytest.mark.parametrize("scale", [1e-15, 1.0, 1e9])
+def test_custom_equilibrium_reaction_is_held_where_its_rate_vanishes(scale):
+    # The rate 2 c_A - 0.5 c_B vanishes at c_B / c_A = 4, whatever its units.
+    # A raw-rate residual would accept the starting guess at 1e-15 and never
+    # converge at 1e9.
+    rate = CustomRate(lambda s, a, idx: scale * (2.0 * s.c[idx["A"]] - 0.5 * s.c[idx["B"]]))
+    model = ReactionModel([Component("A"), Component("B")], [
+        CustomReaction("A <-> B", rate=rate, mode="equil"),
+    ])
+    result = solve_equilibrium(model, c0={"A": 1000.0})
+    assert result["B"] / result["A"] == pytest.approx(4.0, rel=1e-8)
+    assert result["A"] + result["B"] == pytest.approx(1000.0, rel=1e-10)
+
+
+def test_custom_equilibrium_reaction_inside_simulate():
+    # A <-> B kinetic feeding a custom B <-> C held at rest, where 3 c_B = c_C.
+    model = ReactionModel([Component("A"), Component("B"), Component("C")], [
+        _kinetic("A <-> B", 2.0, kf=0.05),
+        CustomReaction("B <-> C", mode="equil",
+                       rate=CustomRate(lambda s, a, idx: 3.0 * s.c[idx["B"]] - s.c[idx["C"]])),
+    ])
+    sol = simulate(model, c0={"A": 1.0}, t_span=(0.0, 100.0))
+    c_a, c_b, c_c = sol.y
+    assert c_c[-1] > 1e-3
+    np.testing.assert_allclose(c_b[1:] / c_c[1:], 1.0 / 3.0, rtol=1e-8)
+    np.testing.assert_allclose(c_a + c_b + c_c, 1.0, rtol=1e-10)

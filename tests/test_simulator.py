@@ -16,8 +16,9 @@ from reactions.ionic_strength import (
     IonicStrengthIdeal,
 )
 from reactions.rate_constants import RateConstantArrhenius, RateConstantFixed
-from reactions.rate_laws import MichaelisMenten
+from reactions.rate_laws import CustomRate, MichaelisMenten
 from reactions.reactions import (
+    CustomReaction,
     EnzymaticReaction,
     MassActionReaction,
     ReactionModel,
@@ -205,3 +206,12 @@ def test_charges_and_reference_concentrations_follow_species_order():
 def test_empty_model_is_rejected():
     with pytest.raises(ValueError, match="no reactions"):
         to_simulator_reaction(ReactionModel([Component("A")], []))
+
+
+def test_custom_reaction_is_rejected_with_an_explanation():
+    S, P = Component("S"), Component("P")
+    model = ReactionModel([S, P], [
+        CustomReaction("S -> P", rate=CustomRate(lambda s, a, idx: s.c[idx["S"]])),
+    ])
+    with pytest.raises(NotImplementedError, match="custom rate law"):
+        to_simulator_reaction(model)
