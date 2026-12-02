@@ -14,6 +14,12 @@ from .core import AuxiliaryState, State
 # Debye-Hückel constant A at 25°C for water
 A_DH_25C = 0.509  # (mol/L)^(-1/2) — note: I must be in mol/L for DH/Davies
 
+LN10 = np.log(10.0)
+# The slope of ln(gamma) in I grows like 1/sqrt(I) and is unbounded at I = 0.
+# Below this ionic strength [mol/L] it is evaluated here instead, giving a large
+# but finite derivative at a state with no charged species present.
+MIN_SLOPE_I_M = 1e-12
+
 
 class ActivityCoefficientBase(ABC):
     @abstractmethod
@@ -24,6 +30,15 @@ class ActivityCoefficientBase(ABC):
         charges: np.ndarray,
     ) -> np.ndarray:
         """Compute activity coefficients γ_i for all species."""
+
+    def dlngamma_dI(
+        self,
+        state: State,
+        aux: AuxiliaryState,
+        charges: np.ndarray,
+    ) -> Optional[np.ndarray]:
+        """d ln(γ_i)/dI [m³/mol] for every species, or None to have it differenced."""
+        return None
 
 
 class ActivityCoefficientIdeal(ActivityCoefficientBase):
@@ -36,6 +51,9 @@ class ActivityCoefficientIdeal(ActivityCoefficientBase):
         charges: np.ndarray,
     ) -> np.ndarray:
         return np.ones(len(state.c))
+
+    def dlngamma_dI(self, state: State, aux: AuxiliaryState, charges: np.ndarray) -> np.ndarray:
+        return np.zeros(len(state.c))
 
 
 class ActivityCoefficientDebyeHuckel(ActivityCoefficientBase):
@@ -68,9 +86,9 @@ class ActivityCoefficientDebyeHuckel(ActivityCoefficientBase):
         """Debye-Hückel A parameter at temperature T, after any ε_r(T) correction."""
         return self._get_A_B(T)[0]
 
-    def _get_A_B(self, T: float) -> tuple[float, float]:
+    def _get_A_B(self, T: float, warn: bool = True) -> tuple[float, float]:
         if self.epsilon_r is None:
-            if abs(T - 298.15) > 5.0:
+            if warn and abs(T - 298.15) > 5.0:
                 warnings.warn(
                     f"Debye-Hückel A,B were set for 298.15 K but T={T:.1f} K. "
                     "Consider providing epsilon_r for temperature correction.",
@@ -96,6 +114,13 @@ class ActivityCoefficientDebyeHuckel(ActivityCoefficientBase):
 
         log10_gamma = -A * charges**2 * sqrt_I / (1.0 + B * self.a_ion * sqrt_I)
         return 10.0**log10_gamma
+
+    def dlngamma_dI(self, state: State, aux: AuxiliaryState, charges: np.ndarray) -> np.ndarray:
+        # d/dI_M [s / (1 + b s)] with s = sqrt(I_M) is 1 / (2 s (1 + b s)^2).
+        A, B = self._get_A_B(state.T, warn=False)
+        sqrt_I = np.sqrt(max(aux.I / 1000.0, MIN_SLOPE_I_M))
+        shape = 1.0 / (2.0 * sqrt_I * (1.0 + B * self.a_ion * sqrt_I) ** 2)
+        return -LN10 * A * charges**2 * shape / 1000.0
 
 
 class ActivityCoefficientDavies(ActivityCoefficientBase):
@@ -141,6 +166,13 @@ class ActivityCoefficientDavies(ActivityCoefficientBase):
         f_I = sqrt_I / (1.0 + sqrt_I) - 0.3 * I_M
         log10_gamma = -A * charges**2 * f_I
         return 10.0**log10_gamma
+
+    def dlngamma_dI(self, state: State, aux: AuxiliaryState, charges: np.ndarray) -> np.ndarray:
+        # d/dI_M [s / (1 + s) - 0.3 I_M] with s = sqrt(I_M).
+        A = self._get_A(state.T)
+        sqrt_I = np.sqrt(max(aux.I / 1000.0, MIN_SLOPE_I_M))
+        shape = 1.0 / (2.0 * sqrt_I * (1.0 + sqrt_I) ** 2) - 0.3
+        return -LN10 * A * charges**2 * shape / 1000.0
 
 
 class ActivityCoefficientCustom(ActivityCoefficientBase):

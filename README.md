@@ -161,7 +161,7 @@ details.
 | `ionic_strength` | ideal, background, fixed |
 | `activity` | ideal, extended Debye-Hückel, Davies, custom |
 | `rate_laws` | Michaelis-Menten, Hill, custom |
-| `reactions` | `MassActionReaction`, `ThermodynamicReaction`, `EnzymaticReaction`, `CustomReaction`, `ReactionModel` |
+| `reactions` | `MassActionReaction`, `ThermodynamicReaction`, `EnzymaticReaction`, `CustomReaction`, `ReactionModel` with `residual` and its analytic `jacobian` |
 | `solver` | `solve_equilibrium`, `simulate` |
 | `formulation` | `Solution`, turning a buffer recipe into initial and prescribed concentrations |
 | `common` | buffer systems with published thermodynamic data |
@@ -180,7 +180,7 @@ reactions are added.
 
 ## Validation
 
-176 tests, including the reference cases:
+195 tests, including the reference cases:
 
 - `K = 4` with 1000 mol/m³ of A gives exactly 200/800
 - Davies `gamma(H+)` at `I = 150 mM`, 25 °C is 0.7600
@@ -189,6 +189,8 @@ reactions are added.
   11.635 at `I = 150 mM`
 - kinetic trajectories relax onto the independently solved equilibrium
 - conserved moieties from the null space match the expected mass balances
+- the analytic `ReactionModel.jacobian` matches finite differences of the residual to
+  about 1e-9, activity coupling included
 
 The C++ model is checked separately against the solver's own machinery: bit-identical to
 its `MASS_ACTION_LAW` model in the ideal limit with `c_ref = 1`, analytic Jacobian matching
