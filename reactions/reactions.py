@@ -55,6 +55,22 @@ class ReactionBase(ABC):
     def equilibrium_residual(self, state: State, aux: AuxiliaryState, T: float) -> float:
         """Compute ln Q(a) - ln K(T) for equilibrium constraint."""
 
+    def flux_gradient(
+        self, state: State, aux: AuxiliaryState, T: float, dlngamma_dc: np.ndarray
+    ) -> Optional[np.ndarray]:
+        """dφ/dc_k for every species, or None to have flux() differenced numerically.
+
+        dlngamma_dc[i, k] is d ln(γ_i)/dc_k, the activity coupling through the
+        ionic strength, which the model works out once for all reactions.
+        """
+        return None
+
+    def equilibrium_residual_gradient(
+        self, state: State, aux: AuxiliaryState, T: float, dlngamma_dc: np.ndarray
+    ) -> Optional[np.ndarray]:
+        """d(equilibrium_residual)/dc_k for every species, or None to difference it."""
+        return None
+
     def bind_species(self, species_names: list[str]) -> None:
         """Re-express this reaction's vectors on a global species ordering.
 
@@ -144,6 +160,14 @@ class MassActionReaction(ReactionBase):
     def is_inert(self, T: float) -> bool:
         return self._kf.kf(T) == 0.0 and self._kr.kf(T) == 0.0
 
+    def flux_gradient(
+        self, state: State, aux: AuxiliaryState, T: float, dlngamma_dc: np.ndarray
+    ) -> np.ndarray:
+        # Mass action is written in concentrations, so activities do not enter.
+        c = state.c
+        return (self._kf.kf(T) * _power_product_gradient(c, self.exponents_fwd)
+                - self._kr.kf(T) * _power_product_gradient(c, self.exponents_bwd))
+
     def equilibrium_residual(self, state: State, aux: AuxiliaryState, T: float) -> float:
         """ln(backward rate) - ln(forward rate), which is zero exactly where the net flux is.
 
@@ -222,6 +246,33 @@ class ThermodynamicReaction(ReactionBase):
     def is_inert(self, T: float) -> bool:
         return self.mode == "kinetic" and self._kf.kf(T) == 0.0
 
+    def flux_gradient(
+        self, state: State, aux: AuxiliaryState, T: float, dlngamma_dc: np.ndarray
+    ) -> np.ndarray:
+        # With a_i = γ_i c_i / c°_i, a change in c_k moves a_k directly and moves
+        # every activity through the ionic strength:
+        #   d∏a^e / dc_k = ∂∏a^e/∂a_k · γ_k / c°_k + ∏a^e · Σ_i e_i d ln γ_i / dc_k
+        a = _activities(state.c, aux.gamma, aux.c_ref)
+        direct = aux.gamma / aux.c_ref
+
+        def d_product(exponents: np.ndarray) -> np.ndarray:
+            return (_power_product_gradient(a, exponents) * direct
+                    + _power_product(a, exponents) * (exponents @ dlngamma_dc))
+
+        kf = self._kf.kf(T)
+        return kf * d_product(self.exponents_fwd) - kf / self._K.K(T) * d_product(self.exponents_bwd)
+
+    def equilibrium_residual_gradient(
+        self, state: State, aux: AuxiliaryState, T: float, dlngamma_dc: np.ndarray
+    ) -> np.ndarray:
+        # d/dc_k Σ_i ν_i ln a_i = ν_k / c_k + Σ_i ν_i d ln γ_i / dc_k, over the
+        # species above the logarithm's floor; below it the residual is flat.
+        a = _activities(state.c, aux.gamma, aux.c_ref)
+        active = a > _LOG_FLOOR
+        nu = np.where(active, self.stoichiometry_vec, 0.0)
+        direct = np.divide(nu, state.c, out=np.zeros_like(nu), where=active)
+        return direct + nu @ dlngamma_dc
+
     def equilibrium_residual(self, state: State, aux: AuxiliaryState, T: float) -> float:
         a = _activities(state.c, aux.gamma, aux.c_ref)
         K = self._K.K(T)
@@ -254,6 +305,12 @@ class EnzymaticReaction(ReactionBase):
     def flux(self, state: State, aux: AuxiliaryState, T: float) -> float:
         species_index = {name: i for i, name in enumerate(state.species_names)}
         return self._rate.rate(state, aux, species_index)
+
+    def flux_gradient(
+        self, state: State, aux: AuxiliaryState, T: float, dlngamma_dc: np.ndarray
+    ) -> Optional[np.ndarray]:
+        species_index = {name: i for i, name in enumerate(state.species_names)}
+        return self._rate.gradient(state, aux, species_index)
 
     def equilibrium_residual(self, state: State, aux: AuxiliaryState, T: float) -> float:
         raise NotImplementedError(
@@ -303,6 +360,12 @@ class CustomReaction(ReactionBase):
     def flux(self, state: State, aux: AuxiliaryState, T: float) -> float:
         species_index = {name: i for i, name in enumerate(state.species_names)}
         return self._rate.rate(state, aux, species_index)
+
+    def flux_gradient(
+        self, state: State, aux: AuxiliaryState, T: float, dlngamma_dc: np.ndarray
+    ) -> Optional[np.ndarray]:
+        species_index = {name: i for i, name in enumerate(state.species_names)}
+        return self._rate.gradient(state, aux, species_index)
 
     def equilibrium_residual(self, state: State, aux: AuxiliaryState, T: float) -> float:
         """The rate divided by its sensitivity to the reaction's own species.
@@ -439,6 +502,88 @@ class ReactionModel:
 
         return res
 
+    def jacobian(
+        self,
+        c: np.ndarray,
+        c_dot: Optional[np.ndarray],
+        T: float,
+        prescribed: Optional[set[int]] = None,
+    ) -> np.ndarray:
+        """The Jacobian dF/dc of residual(c, ċ, T), analytic wherever the model is.
+
+        Kinetic rows are -Σ_j ν_ij dφ_j/dc and each equilibrium row is the
+        gradient of its ln Q - ln K, both including the activity coupling: a
+        change in one concentration shifts the ionic strength and with it every
+        activity coefficient. Only user-supplied functions, a custom rate law or
+        activity model, are differenced numerically.
+
+        F depends on ċ only through the identity on the kinetic rows, so c_dot
+        does not enter the result; it is accepted to match residual().
+        """
+        c = np.asarray(c, dtype=float)
+        state = State(c=c, T=T, species_names=list(self.species_names))
+        aux = self.make_aux(state)
+        dlngamma_dc = self._dlngamma_dc(state, aux)
+
+        jac = np.zeros((self.n_species, self.n_species))
+        for j, rxn in enumerate(self.reactions):
+            if rxn.mode != "kinetic":
+                continue
+            grad = rxn.flux_gradient(state, aux, T, dlngamma_dc)
+            if grad is None:
+                grad = self._difference(lambda s, a, r=rxn: r.flux(s, a, T), c, T)
+            jac -= np.outer(self.S[:, j], grad)
+
+        for j, row in self.equilibrium_rows():
+            rxn = self.reactions[j]
+            grad = rxn.equilibrium_residual_gradient(state, aux, T, dlngamma_dc)
+            if grad is None:
+                grad = self._difference(
+                    lambda s, a, r=rxn: r.equilibrium_residual(s, a, T), c, T)
+            jac[row, :] = grad
+
+        if prescribed:
+            for i in prescribed:
+                jac[i, :] = 0.0
+
+        return jac
+
+    def _dlngamma_dc(self, state: State, aux: AuxiliaryState) -> np.ndarray:
+        """d ln(γ_i)/dc_k: the activity coupling through the ionic strength."""
+        dI_dc = self.ionic_strength_model.gradient(state.c, self.charges)
+        dlngamma_dI = self.activity_model.dlngamma_dI(state, aux, self.charges)
+        if dI_dc is not None and dlngamma_dI is not None:
+            return np.outer(dlngamma_dI, dI_dc)
+        # A user-supplied model offers no derivative, so ln γ is differenced whole.
+        return self._difference(lambda s, a: np.log(a.gamma), state.c, state.T)
+
+    def _difference(self, fn, c: np.ndarray, T: float) -> np.ndarray:
+        """Finite-difference d fn(state, aux) / dc, for functions with no derivative.
+
+        The step is relative to each concentration but no smaller than a millionth
+        of the largest, so a trace species is still resolved; where stepping down
+        would go negative a forward difference is used instead.
+        """
+        def evaluate(values: np.ndarray):
+            s = State(c=values, T=T, species_names=list(self.species_names))
+            return np.asarray(fn(s, self.make_aux(s)), dtype=float)
+
+        floor = 1e-6 * max(float(np.max(np.abs(c))), 1e-12)
+        base = None
+        columns = []
+        for k in range(c.size):
+            step = 1e-6 * max(abs(c[k]), floor)
+            up = c.copy()
+            up[k] += step
+            if c[k] - step >= 0.0:
+                down = c.copy()
+                down[k] -= step
+                columns.append((evaluate(up) - evaluate(down)) / (2.0 * step))
+            else:
+                base = evaluate(c) if base is None else base
+                columns.append((evaluate(up) - base) / step)
+        return np.stack(columns, axis=-1)
+
     def equilibrium_rows(self) -> list[tuple[int, int]]:
         """Pair each equilibrium reaction with the state row it replaces.
 
@@ -518,6 +663,26 @@ def _power_product(x: np.ndarray, exponents: np.ndarray) -> float:
             else:
                 return 0.0
     return result
+
+
+def _power_product_gradient(x: np.ndarray, exponents: np.ndarray) -> np.ndarray:
+    """∂/∂x_k of _power_product(x, exponents), with the same treatment of zeros."""
+    grad = np.zeros(len(x))
+    for k in np.flatnonzero(exponents):
+        e = exponents[k]
+        others = np.array(exponents, dtype=float)
+        others[k] = 0.0
+        rest = _power_product(x, others)
+        if rest == 0.0:
+            continue
+        if e == 1.0:
+            grad[k] = rest
+        elif x[k] > 0.0:
+            grad[k] = e * x[k] ** (e - 1.0) * rest
+        elif x[k] == 0.0 and e < 1.0:
+            grad[k] = np.inf
+        # Otherwise _power_product clamps the factor to zero, and its slope with it.
+    return grad
 
 
 def _activities(c: np.ndarray, gamma: np.ndarray, c_ref: np.ndarray) -> np.ndarray:
