@@ -195,6 +195,7 @@ details.
 | `solver` | `solve_equilibrium`, `simulate` |
 | `formulation` | `Solution`, turning a buffer recipe into initial and prescribed concentrations |
 | `common` | buffer systems with published thermodynamic data |
+| `analysis` | `speciation_fractions`, `solve_equilibrium_sweep` (proton activity held at 10^-pH), `buffer_capacity` per component |
 | `simulator` | `to_simulator_reaction` |
 
 The C++ reaction model and the patch that registers it live in [`cpp/`](cpp/).
@@ -210,7 +211,7 @@ reactions are added.
 
 ## Validation
 
-234 tests, including the reference cases:
+246 tests, including the reference cases:
 
 - `K = 4` with 1000 mol/m³ of A gives exactly 200/800
 - Davies `gamma(H+)` at `I = 150 mM`, 25 °C is 0.7600

@@ -45,6 +45,12 @@ from .reactions import (
     ThermodynamicReaction,
 )
 from .solver import ConvergenceError, simulate, solve_equilibrium
+from .analysis import (
+    SweepResult,
+    buffer_capacity,
+    solve_equilibrium_sweep,
+    speciation_fractions,
+)
 from .formulation import Solution
 from .simulator import to_simulator_reaction
 
@@ -74,6 +80,8 @@ __all__ = [
     "ReactionModel",
     # solver
     "solve_equilibrium", "simulate", "ConvergenceError",
+    # pH sweeps
+    "speciation_fractions", "solve_equilibrium_sweep", "buffer_capacity", "SweepResult",
     # formulation
     "Solution",
     # solver bridge
