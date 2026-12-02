@@ -4,8 +4,8 @@ These run the compiled simulator binary, so they are skipped unless it is
 available. Point SIMULATOR_CLI at the binary to run them elsewhere.
 
 They cover what the Python unit tests cannot: that the C++ reaction model
-computes the same physics, and that its hand-derived analytic Jacobian matches
-the one automatic differentiation produces.
+computes the same physics, that its hand-derived analytic Jacobian matches the
+one automatic differentiation produces, and that it holds up inside a column.
 """
 
 from __future__ import annotations
@@ -19,6 +19,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+import reactions as rx
+from reactions import common
+
 h5py = pytest.importorskip("h5py")
 
 # The build fixes the binary's filename, so that is what PATH is searched for.
@@ -31,7 +34,8 @@ pytestmark = pytest.mark.skipif(
 
 T_END = 20.0
 N_TIMES = 201
-GROUP_KEYS = {"model", "solver", "return", "connections", "sections", "time_integrator"}
+GROUP_KEYS = {"model", "solver", "return", "connections", "sections", "time_integrator",
+              "discretization", "weno"}
 
 
 def _batch_cstr(ncomp, init_c, reaction, analytic_jacobian=1):
@@ -100,8 +104,8 @@ def _write(f, prefix, obj):
             raise TypeError(f"{full}: {type(value)}")
 
 
-def run_simulation(model):
-    """Runs a model through the simulator binary and returns the bulk solution."""
+def run_simulation(model, output="unit_000/SOLUTION_BULK"):
+    """Runs a model through the simulator binary and returns one solution array."""
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "sim.h5"
         with h5py.File(path, "w") as f:
@@ -114,7 +118,7 @@ def run_simulation(model):
         )
 
         with h5py.File(path, "r") as f:
-            return np.array(f["/output/solution/unit_000/SOLUTION_BULK"])
+            return np.array(f[f"/output/solution/{output}"])
 
 
 KF, KEQ = 1.0, 2.0
@@ -227,8 +231,6 @@ def test_matches_the_python_solver_through_the_exported_configuration():
     # The whole bridge: build the model in Python with van't Hoff and Arrhenius
     # temperature dependence, export it, and check the solver's steady state against
     # the Python equilibrium solver.
-    import reactions as rx
-
     T = 320.0
     K_model = rx.EquilibriumConstantVantHoff(dH=-20e3, dS=-50.0)
 
@@ -253,3 +255,119 @@ def test_matches_the_python_solver_through_the_exported_configuration():
 
     assert out[-1, 0] == pytest.approx(expected["A"], rel=1e-6)
     assert out[-1, 1] == pytest.approx(expected["B-"], rel=1e-6)
+
+
+# ── inside a column ───────────────────────────────────────────
+
+COLUMN_T_END = 3000.0
+RAMP_START = 500.0
+
+
+def _acetate_model(activity):
+    return rx.ReactionModel(
+        [common.acetic_acid, common.H_plus,
+         rx.Component("Na+", charge=+1), rx.Component("Cl-", charge=-1)],
+        common.acetic_acid_equilibria(),
+        activity_coefficient=activity,
+    )
+
+
+def _acetate_column(model, salt_max=500.0):
+    """Acetate buffer fed through a column while the NaCl in the feed ramps up.
+
+    Of the column models only COLUMN_MODEL_1D solves rapid-equilibrium bulk
+    reactions, and with FV only when the arrow-head optimisation is off.
+    """
+    names = model.species_names
+    feed = rx.solve_equilibrium(
+        model, c0={"HAc": 50.0, "Ac-": 50.0, "H+": 0.0, "Na+": 50.0, "Cl-": 0.0})
+    feed["Cl-"] = 0.0
+    c_feed = [feed[name] for name in names]
+    n = len(names)
+
+    ramp = [0.0] * n
+    for ion in ("Na+", "Cl-"):
+        ramp[names.index(ion)] = salt_max / (COLUMN_T_END - RAMP_START)
+
+    def section(slope):
+        return {"CONST_COEFF": c_feed, "LIN_COEFF": slope,
+                "QUAD_COEFF": [0.0] * n, "CUBE_COEFF": [0.0] * n}
+
+    config = {
+        "model": {
+            "NUNITS": 3,
+            "connections": {"NSWITCHES": 1, "switch_000": {
+                "SECTION": 0,
+                "CONNECTIONS": [0, 1, -1, -1, 4e-8, 1, 2, -1, -1, 4e-8],
+            }},
+            "solver": {"GS_TYPE": 1, "MAX_KRYLOV": 0, "MAX_RESTARTS": 10,
+                       "SCHUR_SAFETY": 1e-8},
+            "unit_000": {"UNIT_TYPE": "INLET", "NCOMP": n,
+                         "INLET_TYPE": "PIECEWISE_CUBIC_POLY",
+                         "sec_000": section([0.0] * n), "sec_001": section(ramp)},
+            "unit_001": {
+                "UNIT_TYPE": "COLUMN_MODEL_1D", "NCOMP": n,
+                "GEOMETRY": "AXIAL_FLOW_CYLINDER", "FORWARD_FLOW": 1,
+                "BED_LENGTH": 0.1, "CROSS_SECTION_AREA": 1e-4, "COL_POROSITY": 0.4,
+                "COL_DISPERSION": 1e-7, "INIT_C": c_feed, "NPARTYPE": 0,
+                "USE_ANALYTIC_JACOBIAN": 1, "NREAC_LIQUID": 1,
+                "liquid_reaction_000": rx.to_simulator_reaction(model),
+                "discretization": {
+                    "SPATIAL_METHOD": "FV", "FV_ARROW_HEAD_OPTIMIZATION": 0,
+                    "NCOL": 100, "RECONSTRUCTION": "WENO", "USE_ANALYTIC_JACOBIAN": 1,
+                    "GS_TYPE": 1, "MAX_KRYLOV": 0, "MAX_RESTARTS": 10,
+                    "SCHUR_SAFETY": 1e-8,
+                    "weno": {"BOUNDARY_MODEL": 0, "WENO_EPS": 1e-10, "WENO_ORDER": 3},
+                },
+            },
+            "unit_002": {"UNIT_TYPE": "OUTLET", "NCOMP": n},
+        },
+        "return": {"SPLIT_COMPONENTS_DATA": 0, "SPLIT_PORTS_DATA": 0,
+                   "unit_001": {"WRITE_SOLUTION_OUTLET": 1}},
+        "solver": {
+            "NTHREADS": 1,
+            "CONSISTENT_INIT_MODE": 1,
+            "USER_SOLUTION_TIMES": np.linspace(0.0, COLUMN_T_END, 301).tolist(),
+            "sections": {"NSEC": 2, "SECTION_TIMES": [0.0, RAMP_START, COLUMN_T_END],
+                         "SECTION_CONTINUITY": [0]},
+            "time_integrator": {"ABSTOL": 1e-12, "RELTOL": 1e-8, "ALGTOL": 1e-12,
+                                "INIT_STEP_SIZE": 1e-8, "MAX_STEPS": 1000000},
+        },
+    }
+    return config, c_feed
+
+
+def test_rapid_equilibrium_holds_throughout_a_column_salt_gradient():
+    # The proton transfer sits at equilibrium everywhere in a column while the
+    # feed salt ramps to 500 mol/m^3. Every outlet state must then already be an
+    # equilibrium of the Python solver at its own ionic strength, which checks
+    # the compiled activity correction against the independent implementation
+    # across the whole range of compositions the gradient sweeps through.
+    model = _acetate_model(rx.ActivityCoefficientDavies())
+    config, c_feed = _acetate_column(model)
+    out = run_simulation(config, output="unit_001/SOLUTION_OUTLET")
+    names = model.species_names
+
+    acetate = out[:, names.index("HAc")] + out[:, names.index("Ac-")]
+    assert np.max(np.abs(acetate - (c_feed[0] + c_feed[1]))) < 1e-8
+
+    for row in out[::25]:
+        state = {name: max(float(c), 0.0) for name, c in zip(names, row)}
+        expected = rx.solve_equilibrium(model, c0=state)
+        assert expected["H+"] == pytest.approx(state["H+"], rel=1e-6)
+
+    # The buffer holds its acid/base ratio, so p[H] moves by 2 * dlog10(gamma):
+    # about -0.10 between the feed and the Davies minimum near I = 0.4 M.
+    p_h = -np.log10(out[:, names.index("H+")] / rx.C_STANDARD)
+    assert p_h.min() < p_h[0] - 0.09
+
+
+def test_ideal_column_shows_no_salt_effect():
+    # Without activity corrections the same gradient leaves the free proton
+    # untouched, so the shift above comes from the activity model alone.
+    model = _acetate_model(rx.ActivityCoefficientIdeal())
+    config, _ = _acetate_column(model)
+    out = run_simulation(config, output="unit_001/SOLUTION_OUTLET")
+
+    h = out[:, model.species_names.index("H+")]
+    assert np.ptp(h) / h[0] < 1e-9
