@@ -404,15 +404,10 @@ def simulate(
 
     def rhs(t, c):
         current_T = T_val(t) if callable(T_val) else T_val
-
-        for idx, val in prescribed_indices.items():
-            c[idx] = val(t) if callable(val) else val
-
-        dc_dt = model.source_term(c, current_T)
-
-        for idx in prescribed_indices:
-            dc_dt[idx] = 0.0
-
+        # A prescribed species takes its value from outside, never from the
+        # state, which is the integrator's own and is left as it is.
+        dc_dt = model.source_term(_with_prescribed(c, prescribed_indices, t), current_T)
+        dc_dt[list(prescribed_indices)] = 0.0
         return dc_dt
 
     result = solve_ivp(
@@ -427,6 +422,16 @@ def simulate(
     )
     result["T"] = _temperatures(T_val, result.t)
 
+    # The state of a prescribed species stays where c0 put it; report its value.
+    if prescribed_indices:
+        result.y = _with_prescribed(result.y, prescribed_indices, result.t)
+        if result.sol is not None:
+            dense = result.sol
+
+            def sol(t):
+                return _with_prescribed(dense(t), prescribed_indices, t)
+
+            result.sol = sol
     return result
 
 
@@ -573,6 +578,20 @@ def _temperatures(T_val: Union[float, Callable[[float], float]], times: np.ndarr
     return np.full(times.size, float(T_val))
 
 
+def _with_prescribed(c: np.ndarray, prescribed_indices: dict, t) -> np.ndarray:
+    """A copy of c with each prescribed species at its value at t. c is one
+    state for a single time, or one column per time for an array of them."""
+    c = np.array(c, dtype=float)
+    for idx, val in prescribed_indices.items():
+        if not callable(val):
+            c[idx] = val
+        elif np.ndim(t) == 0:
+            c[idx] = val(t)
+        else:
+            c[idx] = [val(tk) for tk in t]
+    return c
+
+
 def _solvent_heat_capacities(model: ReactionModel, composition: dict) -> list[tuple]:
     """(volume fraction, ρ/M · C_p) for each solvent named in the composition."""
     by_name = {}
@@ -665,10 +684,7 @@ def _simulate_with_energy_balance(
     prescribed = set(prescribed_indices)
 
     def concentrations(y: np.ndarray, t: float) -> np.ndarray:
-        c = y[:n].copy()
-        for idx, val in prescribed_indices.items():
-            c[idx] = val(t) if callable(val) else val
-        return c
+        return _with_prescribed(y[:n], prescribed_indices, t)
 
     def rhs(t, y):
         return -model.energy_balance_residual(concentrations(y, t), None, y[n], None,
@@ -698,14 +714,15 @@ def _simulate_with_energy_balance(
         **options,
     )
 
-    # Concentrations stay in .y, as everywhere else; the temperature moves to ["T"].
+    # Concentrations stay in .y, as everywhere else, with each prescribed species
+    # at its value rather than its unused state; the temperature moves to ["T"].
     result["T"] = result.y[n].copy()
-    result.y = result.y[:n]
+    result.y = _with_prescribed(result.y[:n], prescribed_indices, result.t)
     if result.sol is not None:
         full = result.sol
 
         def sol(t):
-            return full(t)[:n]
+            return _with_prescribed(full(t)[:n], prescribed_indices, t)
 
         result.sol = sol
     return result
@@ -756,10 +773,7 @@ def _simulate_with_equilibria(
         return T_val(t) if callable(T_val) else T_val
 
     def with_prescribed(c: np.ndarray, t: float) -> np.ndarray:
-        c = c.copy()
-        for idx, val in prescribed_indices.items():
-            c[idx] = val(t) if callable(val) else val
-        return c
+        return _with_prescribed(c, prescribed_indices, t)
 
     step = PROGRAMME_STEP * (t_span[1] - t_span[0])
 

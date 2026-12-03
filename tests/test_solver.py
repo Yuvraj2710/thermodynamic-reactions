@@ -2,11 +2,11 @@ import numpy as np
 import pytest
 
 from reactions.activity import ActivityCoefficientCustom, ActivityCoefficientDavies
-from reactions.core import Component, Solute
+from reactions.core import Component, Solute, Solvent
 from reactions.equilibrium import EquilibriumConstant, EquilibriumConstantVantHoff, pKa
 from reactions.core import AuxiliaryState, State
 from reactions.ionic_strength import IonicStrengthBackground, IonicStrengthFixed
-from reactions.rate_constants import RateConstantFixed
+from reactions.rate_constants import RateConstantArrhenius, RateConstantFixed
 from reactions.rate_laws import CustomRate, MichaelisMenten
 from reactions.reactions import (
     CustomReaction,
@@ -315,6 +315,35 @@ def test_prescribed_species_stays_constant_during_simulation():
     )
     h_idx = model.species_index["H+"]
     np.testing.assert_allclose(sol.y[h_idx, :], 1e-4, rtol=1e-6)
+
+
+def programme(t):
+    return 500.0 + 100.0 * np.asarray(t)
+
+
+@pytest.mark.parametrize("energy_balance", [False, True], ids=["isothermal", "energy-balance"])
+@pytest.mark.parametrize("value", [700.0, programme], ids=["constant", "programme"])
+def test_simulate_reports_a_prescribed_species_at_its_value(value, energy_balance):
+    # c0 gives H+ another value, which only the starting state ever sees.
+    water = Component("water", species=[
+        Solvent("water", molar_mass=0.018, density=1000.0, heat_capacity=75.3)])
+    model = ReactionModel([Component("A"), Component("B"), Component("H+", charge=+1), water], [
+        ThermodynamicReaction("A + H+ <-> B", mode="kinetic",
+                              equilibrium_constant=EquilibriumConstantVantHoff(dH=-20e3, dS=-50.0),
+                              rate_constant=RateConstantArrhenius(A=1e10, Ea=40e3))])
+    kw = {"solvent_composition": {"water": 1.0}} if energy_balance else {}
+    sol = simulate(model, c0={"A": 1000.0, "H+": 5.0}, t_span=(0.0, 2.0), T=298.15,
+                   prescribed={"H+": value}, **kw)
+
+    def expected(t):
+        return value(t) if callable(value) else np.full(np.shape(t), value)
+
+    h = model.species_index["H+"]
+    assert sol.y[0, -1] < 900.0          # A + H+ -> B has run
+    np.testing.assert_allclose(sol.y[h], expected(sol.t), rtol=1e-14)
+    assert sol.sol(1.234)[h] == pytest.approx(expected(1.234), rel=1e-14)
+    times = np.array([0.5, 1.5])
+    np.testing.assert_allclose(sol.sol(times)[h], expected(times), rtol=1e-14)
 
 
 # ── equilibrium reactions inside simulate ─────────────────────
