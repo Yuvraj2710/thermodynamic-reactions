@@ -348,7 +348,6 @@ def simulate(
             of unknown enthalpy, or a solvent without a heat capacity; for
             heat_transfer without solvent_composition, a negative one, or
             T_surroundings without heat_transfer.
-        NotImplementedError: for an energy balance with method="ida".
         ImportError: for method="ida" without scikits.odes.
     """
     T_val = T if T is not None else model.default_T
@@ -379,21 +378,14 @@ def simulate(
     if heat_transfer is not None and not callable(heat_transfer) and heat_transfer < 0.0:
         raise ValueError(f"heat_transfer must not be negative, got {heat_transfer}.")
 
-    if method.lower() == "ida":
-        if solvent_composition is not None:
-            raise NotImplementedError(
-                "method='ida' does not support the energy balance yet; use the "
-                "default Radau with solvent_composition."
-            )
-        result = _simulate_ida(model, c_init, prescribed_indices, T_val, t_eval, rtol, atol)
-        result["T"] = _temperatures(T_val, result.t)
-        return result
-
     if solvent_composition is not None:
         return _simulate_with_energy_balance(
             model, c_init, prescribed_indices, T_val, solvent_composition,
             t_span, t_eval, rtol, atol, method, heat_transfer, T_surroundings,
         )
+
+    if method.lower() == "ida":
+        return _simulate_ida(model, c_init, prescribed_indices, T_val, t_eval, rtol, atol)
 
     eq_reactions = [j for j, _ in model.equilibrium_rows()]
     if eq_reactions:
@@ -446,6 +438,8 @@ def _simulate_ida(
     t_eval: np.ndarray,
     rtol: float,
     atol: float,
+    heat_capacity: Optional[Callable[[float], float]] = None,
+    heat_flow: Optional[Callable[[float, float], float]] = None,
 ):
     """Integrates the model as a DAE with SUNDIALS IDA.
 
@@ -458,13 +452,20 @@ def _simulate_ida(
     species are known functions of time and not variables at all. Without
     equilibrium reactions the model is an ODE in c and is integrated as one.
 
-    The composition is a function of the totals, so only the totals take part
-    in IDA's error test: holding ln(c) of a trace species to it would chase
-    changes of no consequence. IDA interpolates every variable to the output
-    times, but only the totals are accurate there, so each reported
-    composition is solved again from the interpolated totals, as the Radau
-    path does. A residual that is not finite is reported to IDA as a
-    recoverable error, so it retries with a smaller step instead of failing.
+    With heat_capacity, a callable t -> ρC_p, the energy balance is on: the
+    temperature, starting from T_val, is one more differential variable, and
+    its rate is ReactionModel.energy_balance_rates at the current composition.
+    That counts the heat of every equilibrium shift and heat_flow(t, T), the
+    heat taken up from outside, as the Radau path does.
+
+    The composition is a function of the totals and the temperature, so only
+    those take part in IDA's error test: holding ln(c) of a trace species to it
+    would chase changes of no consequence. IDA interpolates every variable to
+    the output times, but only the differential ones are accurate there, so
+    each reported composition is solved again from the interpolated totals and
+    temperature, as the Radau path does. A residual that is not finite is
+    reported to IDA as a recoverable error, so it retries with a smaller step
+    instead of failing.
     """
     try:
         from scikits.odes import dae
@@ -478,6 +479,9 @@ def _simulate_ida(
     n = model.n_species
     free = [i for i in range(n) if i not in prescribed_indices]
     eq_reactions = [j for j, _ in model.equilibrium_rows()]
+    energy_balance = heat_capacity is not None
+    t0 = float(t_eval[0])
+    driven = _programme_rates(prescribed_indices, (t0, float(t_eval[-1])))
 
     def temperature(t: float) -> float:
         return T_val(t) if callable(T_val) else T_val
@@ -489,23 +493,45 @@ def _simulate_ida(
             c[idx] = val(t) if callable(val) else val
         return c
 
-    t0 = float(t_eval[0])
+    def heat_rates(c: np.ndarray, T: float, t: float) -> tuple[np.ndarray, float]:
+        """dc/dt and dT/dt under the energy balance."""
+        q = heat_flow(t, T) if heat_flow is not None else 0.0
+        return model.energy_balance_rates(c, T, heat_capacity(t), driven(t), q)
+
+    def result_of(solution, composition: Callable, T_column: int):
+        """The concentrations composition(row, t) gives, and the temperatures."""
+        values = solution.values
+        rows = list(zip(values.t, values.y)) if len(values.t) else []
+        y = np.column_stack([composition(row, t) for t, row in rows]) if rows \
+            else np.zeros((n, 0))
+        result = OptimizeResult(t=np.asarray(values.t, dtype=float), y=y,
+                                success=solution.flag >= 0, message=solution.message, sol=None)
+        result["T"] = (np.array([row[T_column] for _, row in rows], dtype=float)
+                       if energy_balance else _temperatures(T_val, result.t))
+        return result
+
     if not eq_reactions:
+        # An ODE in the free concentrations, followed by T under the energy balance.
+        width = len(free)
+
+        def rates(y: np.ndarray, t: float) -> np.ndarray:
+            c = full(y[:width], t)
+            if not energy_balance:
+                return model.source_term(c, temperature(t))[free]
+            c_dot, T_dot = heat_rates(c, y[width], t)
+            return np.append(c_dot[free], T_dot)
+
         def residual(t, y, ydot, result):
-            c = full(y, t)
-            result[:] = ydot - model.source_term(c, temperature(t))[free]
+            result[:] = ydot - rates(y, t)
             return 0 if np.all(np.isfinite(result)) else 1
 
         y0 = c_init[free].astype(float)
-        yp0 = model.source_term(full(y0, t0), temperature(t0))[free]
+        if energy_balance:
+            y0 = np.append(y0, T_val)
         solver = dae("ida", residual, atol=atol, rtol=rtol, max_steps=IDA_MAX_STEPS,
                      old_api=False)
-        solution = solver.solve(t_eval, y0, yp0)
-        values = solution.values
-        y = np.column_stack([full(row, t) for t, row in zip(values.t, values.y)]) \
-            if len(values.t) else np.zeros((n, 0))
-        return OptimizeResult(t=np.asarray(values.t), y=y, success=solution.flag >= 0,
-                              message=solution.message, sol=None)
+        solution = solver.solve(t_eval, y0, rates(y0, t0))
+        return result_of(solution, lambda row, t: full(row[:width], t), width)
 
     S_eq = model.S[np.ix_(free, eq_reactions)]
     moieties = _moiety_basis(S_eq)
@@ -520,55 +546,79 @@ def _simulate_ida(
     # theirs. The start below is still solved against every one of them.
     independent = model._independent_equilibria(prescribed_indices)
 
+    # y = [totals, T, ln c of the free species], T only under the energy balance.
+    # Everything before ln c is differential.
+    n_diff = n_totals + 1 if energy_balance else n_totals
+
+    def unpack(y: np.ndarray, t: float) -> tuple[np.ndarray, float, np.ndarray]:
+        """The totals, the temperature (a state under the energy balance, else T(t)), ln c."""
+        T = y[n_totals] if energy_balance else temperature(t)
+        return y[:n_totals], T, y[n_diff:]
+
     # A consistent start: the initial composition moved onto the equilibria.
+    T0 = temperature(t0)
     start = np.maximum(c_init, TRACE)
     start = full(start[free], t0)
     totals_0 = moieties.T @ start[free]
     start = _equilibrate(model, start, free, eq_reactions, moieties, totals_0,
-                         temperature(t0), INNER_MAX_ITER, INNER_TOL)
+                         T0, INNER_MAX_ITER, INNER_TOL)
     scale = np.maximum(np.abs(totals_0), np.abs(moieties).T @ start[free])
     scale = np.where(scale > 0.0, scale, 1.0)
 
     def residual(t, y, ydot, result):
-        totals, log_c = y[:n_totals], y[n_totals:]
+        totals, T, log_c = unpack(y, t)
         c = full(np.exp(log_c), t)
-        T = temperature(t)
         state = model.make_state(c, T)
         aux = model.make_aux(state)
 
-        # Differential: the conserved totals move with the kinetic reactions only.
+        # Differential: the conserved totals move with the kinetic reactions only...
         result[:n_totals] = ydot[:n_totals] - moieties.T @ model._kinetic_source(state, aux, T)[free]
+        # ...and the temperature with the heat of every reaction, equilibria included.
+        if energy_balance:
+            result[n_totals] = ydot[n_totals] - heat_rates(c, T, t)[1]
         # Algebraic: the composition carries those totals...
         held = moieties.T @ c[free]
         with np.errstate(divide="ignore", invalid="ignore"):
             log_rows = np.log(held) - np.log(np.maximum(totals, floor))
-        result[n_totals:2 * n_totals] = np.where(nonnegative, log_rows,
-                                                 (held - totals) / scale)
+        result[n_diff:n_diff + n_totals] = np.where(nonnegative, log_rows,
+                                                    (held - totals) / scale)
         # ...and sits at every equilibrium.
-        result[2 * n_totals:] = [model.reactions[j].equilibrium_residual(state, aux, T)
-                                 for j in independent]
+        result[n_diff + n_totals:] = [model.reactions[j].equilibrium_residual(state, aux, T)
+                                      for j in independent]
         return 0 if np.all(np.isfinite(result)) else 1
 
-    y0 = np.concatenate([totals_0, np.log(start[free])])
+    y0 = np.concatenate([totals_0, [T0] if energy_balance else [], np.log(start[free])])
     yp0 = np.zeros_like(y0)
-    yp0[:n_totals] = moieties.T @ model.source_term(start, temperature(t0))[free]
-    algebraic = list(range(n_totals, n_totals + len(free)))
+    yp0[:n_totals] = moieties.T @ model.source_term(start, T0)[free]
+    if energy_balance:
+        yp0[n_totals] = heat_rates(start, T0, t0)[1]
+    algebraic = list(range(n_diff, n_diff + len(free)))
     solver = dae("ida", residual, compute_initcond="yp0", algebraic_vars_idx=algebraic,
                  exclude_algvar_from_error=True, atol=atol, rtol=rtol,
                  max_steps=IDA_MAX_STEPS, old_api=False)
     solution = solver.solve(t_eval, y0, yp0)
-    values = solution.values
 
     def composition(row: np.ndarray, t: float) -> np.ndarray:
-        totals = np.where(nonnegative, np.maximum(row[:n_totals], floor), row[:n_totals])
-        guess = full(np.exp(row[n_totals:]), t)
-        return _equilibrate(model, guess, free, eq_reactions, moieties, totals,
-                            temperature(t), INNER_MAX_ITER, INNER_TOL)
+        totals, T, log_c = unpack(row, t)
+        totals = np.where(nonnegative, np.maximum(totals, floor), totals)
+        return _equilibrate(model, full(np.exp(log_c), t), free, eq_reactions, moieties,
+                            totals, T, INNER_MAX_ITER, INNER_TOL)
 
-    y = np.column_stack([composition(row, t) for t, row in zip(values.t, values.y)]) \
-        if len(values.t) else np.zeros((n, 0))
-    return OptimizeResult(t=np.asarray(values.t), y=y, success=solution.flag >= 0,
-                          message=solution.message, sol=None)
+    return result_of(solution, composition, n_totals)
+
+
+def _programme_rates(prescribed_indices: dict,
+                     t_span: tuple[float, float]) -> Callable[[float], dict[int, float]]:
+    """t -> dc/dt of each prescribed species: zero for a constant, and a central
+    difference in time for a programme, whose rate shifts the equilibria it
+    takes part in."""
+    step = PROGRAMME_STEP * (t_span[1] - t_span[0])
+
+    def driven(t: float) -> dict[int, float]:
+        return {idx: (val(t + step) - val(t - step)) / (2.0 * step) if callable(val) else 0.0
+                for idx, val in prescribed_indices.items()}
+
+    return driven
 
 
 def _temperatures(T_val: Union[float, Callable[[float], float]], times: np.ndarray) -> np.ndarray:
@@ -642,7 +692,8 @@ def _simulate_with_energy_balance(
     right-hand side and its Jacobian are the model's energy_balance_residual and
     energy_balance_jacobian, so an implicit method needs no differencing. With
     equilibrium reactions the temperature joins the conserved totals that
-    _simulate_with_equilibria advances.
+    _simulate_with_equilibria advances. With method="ida" it joins the
+    differential variables of _simulate_ida instead.
     """
     if callable(T0):
         raise ValueError(
@@ -671,6 +722,10 @@ def _simulate_with_energy_balance(
         if heat_transfer is None:
             return 0.0
         return at(heat_transfer, t) * (at(surroundings, t) - T)
+
+    if method.lower() == "ida":
+        return _simulate_ida(model, c_init, prescribed_indices, float(T0), t_eval, rtol, atol,
+                             heat_capacity=heat_capacity, heat_flow=heat_flow)
 
     eq_reactions = [j for j, _ in model.equilibrium_rows()]
     if eq_reactions:
@@ -761,7 +816,7 @@ def _simulate_with_equilibria(
     # As in solve_equilibrium, a prescribed species is buffered from outside and
     # takes part in no conservation law.
     moieties = _moiety_basis(model.S[np.ix_(free, eq_reactions)])
-    adiabatic = heat_capacity is not None
+    energy_balance = heat_capacity is not None
 
     # A total made only of non-negative amounts cannot be negative, but the
     # integrator's own iterations can overshoot a total that sits at trace
@@ -775,11 +830,7 @@ def _simulate_with_equilibria(
     def with_prescribed(c: np.ndarray, t: float) -> np.ndarray:
         return _with_prescribed(c, prescribed_indices, t)
 
-    step = PROGRAMME_STEP * (t_span[1] - t_span[0])
-
-    def driven(t: float) -> dict[int, float]:
-        return {idx: (val(t + step) - val(t - step)) / (2.0 * step) if callable(val) else 0.0
-                for idx, val in prescribed_indices.items()}
+    driven = _programme_rates(prescribed_indices, t_span)
 
     # The log-space solve needs positive concentrations, so an absent species
     # starts at a trace level rather than at zero.
@@ -796,13 +847,13 @@ def _simulate_with_equilibria(
         return c
 
     def unpack(y: np.ndarray, t: float) -> tuple[np.ndarray, float]:
-        """The totals, and the temperature: the last state if adiabatic, else T(t)."""
-        return (y[:-1], y[-1]) if adiabatic else (y, temperature(t))
+        """The totals, and the temperature: the last state under the energy balance, else T(t)."""
+        return (y[:-1], y[-1]) if energy_balance else (y, temperature(t))
 
     def rhs(t, y):
         totals, T = unpack(y, t)
         c = composition(totals, T, t)
-        if not adiabatic:
+        if not energy_balance:
             return moieties.T @ model.source_term(c, T)[free]
         q = heat_flow(t, T) if heat_flow is not None else 0.0
         c_dot, T_dot = model.energy_balance_rates(c, T, heat_capacity(t), driven(t), q)
@@ -811,7 +862,7 @@ def _simulate_with_equilibria(
     result = solve_ivp(
         rhs,
         t_span,
-        np.append(totals_0, T_val) if adiabatic else totals_0,
+        np.append(totals_0, T_val) if energy_balance else totals_0,
         method=method,
         t_eval=t_eval,
         rtol=rtol,
@@ -821,7 +872,7 @@ def _simulate_with_equilibria(
 
     # Report concentrations and temperatures, not the states the integrator advanced.
     states = result.y
-    result["T"] = states[-1].copy() if adiabatic else _temperatures(T_val, result.t)
+    result["T"] = states[-1].copy() if energy_balance else _temperatures(T_val, result.t)
     result.y = np.zeros((model.n_species, result.t.size))
     for k, t in enumerate(result.t):
         result.y[:, k] = composition(*unpack(states[:, k], t), t)

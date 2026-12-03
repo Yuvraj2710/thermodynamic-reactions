@@ -170,22 +170,149 @@ def test_buffer_with_davies_activities_agrees_with_radau():
     np.testing.assert_allclose(ida.y, radau.y, rtol=1e-6)
 
 
-# ── what IDA does not do ──────────────────────────────────────
+# ── the energy balance ────────────────────────────────────────
 
-def test_energy_balance_is_not_supported():
-    water = rx.Component("water", species=[
-        rx.Solvent("water", molar_mass=0.018, density=1000.0, heat_capacity=75.3)])
-    model = rx.ReactionModel([A, B, water], [rx.ThermodynamicReaction(
-        "A <-> B", mode="kinetic",
-        equilibrium_constant=rx.EquilibriumConstantVantHoff(dH=-20e3, dS=-50.0),
-        rate_constant=rx.RateConstantArrhenius(A=1e10, Ea=40e3))])
-    with pytest.raises(NotImplementedError, match="energy balance"):
-        rx.simulate(model, c0={"A": 1000.0}, t_span=(0.0, 5.0), T=298.15,
-                    solvent_composition={"water": 1.0}, method="ida")
+T0 = 298.15
+WATER = rx.Component("water", species=[
+    rx.Solvent("water", molar_mass=0.018, density=1000.0, heat_capacity=75.3)])
+RHO_CP = 1000.0 / 0.018 * 75.3
+K_AB = rx.EquilibriumConstantVantHoff(dH=-20e3, dS=-50.0)
+K_BC = rx.EquilibriumConstantVantHoff(dH=15e3, dS=60.0)
 
+
+def batch(model, c0, t_end, T=T0, **kw):
+    return rx.simulate(model, c0=c0, t_span=(0.0, t_end), T=T,
+                       solvent_composition={"water": 1.0}, **kw)
+
+
+def ida_and_radau(model, c0, t_end, **kw):
+    """IDA, and Radau as the reference, both at tight tolerances."""
+    return (batch(model, c0, t_end, method="ida", rtol=1e-10, atol=1e-12, **kw),
+            batch(model, c0, t_end, rtol=1e-12, atol=1e-14, **kw))
+
+
+def drift(invariant):
+    return np.ptp(invariant) / abs(invariant[0])
+
+
+def documented_reaction():
+    return rx.ThermodynamicReaction("A <-> B", mode="kinetic", equilibrium_constant=K_AB,
+                                    rate_constant=rx.RateConstantArrhenius(A=1e10, Ea=40e3))
+
+
+def water_epsilon_r(T):
+    t = T - 273.15
+    return 87.740 - 0.40008 * t + 9.398e-4 * t**2 - 1.410e-6 * t**3
+
+
+@needs_ida
+def test_energy_balance_reproduces_the_documented_run():
+    model = rx.ReactionModel([A, B, WATER], [documented_reaction()])
+    result = batch(model, {"A": 1000.0}, 5.0, method="ida")
+    assert result.success
+    assert result["T"][-1] == pytest.approx(302.327, abs=5e-4)
+    # The heat released is ΔH per mole of B formed.
+    assert drift(RHO_CP * result["T"] - 20e3 * result.y[1]) < 1e-12
+
+    ida, radau = ida_and_radau(model, {"A": 1000.0}, 5.0)
+    np.testing.assert_allclose(ida["T"], radau["T"], atol=1e-7)
+    np.testing.assert_allclose(ida.y, radau.y, atol=1e-5)
+
+
+@needs_ida
+def test_energy_balance_with_a_prescribed_species():
+    model = rx.ReactionModel([A, B, rx.Component("H+", charge=+1), WATER], [
+        rx.ThermodynamicReaction("A + H+ <-> B", mode="kinetic", equilibrium_constant=K_AB,
+                                 rate_constant=rx.RateConstantArrhenius(A=1e10, Ea=40e3))])
+    ida, radau = ida_and_radau(model, {"A": 1000.0}, 5.0,
+                               prescribed={"H+": lambda t: 500.0 + 100.0 * t})
+    assert ida["T"][-1] > T0 + 2.0
+    np.testing.assert_allclose(ida["T"], radau["T"], atol=1e-7)
+    np.testing.assert_allclose(ida.y, radau.y, atol=1e-5)
+
+
+@needs_ida
+def test_energy_balance_counts_the_heat_of_an_equilibrium_shift():
+    model = rx.ReactionModel([A, B, C, WATER], [
+        documented_reaction(),
+        rx.ThermodynamicReaction("B <-> C", mode="equil", equilibrium_constant=K_BC)])
+    result = batch(model, {"A": 1000.0}, 5.0, method="ida")
+    assert result.success
+    assert drift(RHO_CP * result["T"] - 20e3 * result.y[1] - 5e3 * result.y[2]) < 1e-9
+    assert result["T"][-1] == pytest.approx(300.1032, abs=1e-4)
+    K = np.array([K_BC.K(T) for T in result["T"]])
+    np.testing.assert_allclose(result.y[2] / result.y[1], K, rtol=1e-10)
+
+    ida, radau = ida_and_radau(model, {"A": 1000.0}, 5.0)
+    np.testing.assert_allclose(ida["T"], radau["T"], atol=1e-7)
+    np.testing.assert_allclose(ida.y, radau.y, atol=1e-5)
+
+
+@needs_ida
+def test_a_ph_programme_heats_a_buffer_as_on_radau():
+    # Raising the pH dissociates the acid, which takes up 30 kJ/mol, with
+    # activities that move with T through ε_r(T).
+    acid = rx.Component("acid", species=[Solute("HA", charge=0), Solute("A-", charge=-1)])
+    model = rx.ReactionModel(
+        [acid, rx.Component("H+", charge=+1), WATER],
+        [rx.ThermodynamicReaction("HA <-> A- + H+", mode="equil",
+                                  equilibrium_constant=rx.pKa(7.0, dH=30e3))],
+        ionic_strength=rx.IonicStrengthBackground(I_bg=150.0),
+        activity_coefficient=rx.ActivityCoefficientDavies(epsilon_r=water_epsilon_r))
+    ramp = {"H+": lambda t: 1000.0 * 10.0 ** (-(6.0 + 2.0 * t / 100.0))}
+    ida, radau = ida_and_radau(model, {"HA": 50.0}, 100.0, prescribed=ramp)
+    assert ida.success
+    assert ida["T"][-1] == pytest.approx(297.8640, abs=1e-4)
+    assert drift(RHO_CP * ida["T"] + 30e3 * ida.y[1]) < 1e-9
+    np.testing.assert_allclose(ida["T"], radau["T"], atol=1e-6)
+    np.testing.assert_allclose(ida.y, radau.y, rtol=1e-7, atol=1e-12)
+
+
+@needs_ida
+def test_a_driven_equilibrium_with_nothing_conserved():
+    # With A and the water held, A <-> B conserves nothing: T is the only
+    # differential variable, moved by the heat of the shift the programme drives.
+    K = rx.EquilibriumConstantVantHoff(dH=-25e3, dS=-80.0)
+    model = rx.ReactionModel([A, B, WATER], [
+        rx.ThermodynamicReaction("A <-> B", mode="equil", equilibrium_constant=K)])
+    ida, radau = ida_and_radau(model, {"B": 1.0}, 10.0,
+                               prescribed={"A": lambda t: 100.0 + 50.0 * t,
+                                           "water": 1000.0 / 0.018})
+    assert ida["T"][-1] > T0 + 3.0
+    assert drift(RHO_CP * ida["T"] - 25e3 * ida.y[1]) < 5e-9
+    np.testing.assert_allclose(ida["T"], radau["T"], atol=1e-6)
+    np.testing.assert_allclose(ida.y, radau.y, rtol=5e-8)
+
+
+@needs_ida
+def test_heat_exchange_under_ida():
+    # Newton cooling of a batch whose reaction has no heat, T_s + (T - T_s) e^(-t/τ)...
+    tau = 10.0
+    athermal = rx.ReactionModel([A, B, WATER], [kinetic("A <-> B", 1.0, 10.0)])
+    result = batch(athermal, {"A": 1.0}, 30.0, T=310.0, method="ida",
+                   heat_transfer=RHO_CP / tau, T_surroundings=T0)
+    np.testing.assert_allclose(result["T"], T0 + (310.0 - T0) * np.exp(-result.t / tau),
+                               rtol=1e-7)
+
+    # ...and one slowed by an equilibrium that gives off heat as the batch cools.
+    K = rx.EquilibriumConstantVantHoff(dH=40e3, dS=40e3 / T0)
+    model = rx.ReactionModel([rx.Component("P"), rx.Component("Q"), WATER], [
+        rx.ThermodynamicReaction("P <-> Q", mode="equil", equilibrium_constant=K)])
+    ida, radau = ida_and_radau(model, {"P": 250.0, "Q": 250.0}, 30.0, T=T0 + 0.1,
+                               heat_transfer=RHO_CP / tau, T_surroundings=T0)
+    assert ida["T"][-1] - T0 > 0.1 * np.exp(-3.0)
+    np.testing.assert_allclose(ida["T"], radau["T"], atol=1e-9)
+    # The water, absent from c0, sits at the 1e-30 trace level.
+    np.testing.assert_allclose(ida.y, radau.y, rtol=1e-9, atol=1e-20)
+
+
+# ── without scikits.odes ──────────────────────────────────────
 
 def test_missing_scikits_odes_says_what_to_install(monkeypatch):
     monkeypatch.setitem(sys.modules, "scikits.odes", None)
     model = rx.ReactionModel([A, B], [kinetic("A <-> B", 4.0, 2000.0)])
     with pytest.raises(ImportError, match="scikits.odes"):
         rx.simulate(model, c0={"A": 1000.0}, t_span=(0.0, 3.0), method="ida")
+    with pytest.raises(ImportError, match="scikits.odes"):
+        batch(rx.ReactionModel([A, B, WATER], [documented_reaction()]), {"A": 1000.0}, 5.0,
+              method="ida")
