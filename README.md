@@ -104,8 +104,8 @@ the default Radau path; the energy balance below runs on Radau only.
 ## Energy balance
 
 Instead of prescribing the temperature, let the reactions set it. Passing
-`solvent_composition` makes temperature a state of an adiabatic batch, following
-`ρCp(t) dT/dt = -Σ ΔrH_j(T) φ_j`:
+`solvent_composition` makes temperature a state of the batch, following
+`ρCp(t) dT/dt = -Σ ΔrH_j(T) φ_j`, adiabatic unless it exchanges heat (below):
 
 ```python
 water = rx.Component("water", species=[
@@ -137,6 +137,20 @@ protonation, and an equilibrium that warming pushes along takes up heat as it go
 which adds to the heat capacity. `ReactionModel.energy_balance_rates` gives `dc/dt` and
 `dT/dt` at any state on the equilibria. The start is equilibrated at `T` first, so `T`
 is the temperature once the equilibria have settled.
+
+A batch that is not insulated exchanges heat with its surroundings. `heat_transfer`
+sets UA/V [W/(m³·K)] and adds `UA/V·(T_surroundings - T)` to the balance;
+`T_surroundings`, the temperature of a bath or jacket, is a number or a programme
+`T(t)` and defaults to the starting temperature:
+
+```python
+rx.simulate(model, c0={"A": 1000.0}, t_span=(0.0, 100.0), T=298.15,
+            solvent_composition={"water": 1.0}, heat_transfer=4.18e5)
+```
+
+The batch above warms to 301.5 K and then cools back to its bath with a time constant
+of `ρCp / (UA/V) = 10 s`. A very large `heat_transfer` holds it at the bath's
+temperature, where it runs as an isothermal simulation does.
 
 For a model without equilibrium-mode reactions, `simulate` gives Radau, BDF and LSODA
 the analytic Jacobian of the coupled system in `[c, T]`. `ReactionModel` exposes the
@@ -246,7 +260,7 @@ reactions are added.
 
 ## Validation
 
-312 tests, including the reference cases:
+320 tests, including the reference cases:
 
 - `K = 4` with 1000 mol/m³ of A gives exactly 200/800
 - Davies `gamma(H+)` at `I = 150 mM`, 25 °C is 0.7600
@@ -265,6 +279,9 @@ reactions are added.
   integration tolerance, a fast kinetic version of the same reaction converges onto it
   as 1/kf, and an equilibrium that only takes up heat lowers the temperature rise by
   the heat capacity it adds
+- with heat exchange a batch cools to its surroundings, or follows a ramped bath, as
+  Newton's law of cooling gives to about 1e-9, and an equilibrium lengthens the time
+  constant by the heat capacity it adds
 - `method="ida"` reproduces the documented `c_A(3 s) = 200.4425` and holds every
   equilibrium to 1e-10 along the trajectory, agreeing with Radau
 
