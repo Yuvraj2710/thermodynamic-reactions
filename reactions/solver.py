@@ -8,7 +8,7 @@ import numpy as np
 from scipy.integrate import solve_ivp
 from scipy.linalg import null_space
 
-from .core import Solvent, State
+from .core import Solvent
 from .reactions import ReactionModel
 
 DIFF_STEP = 1e-5       # central-difference step in ln(c), scaled by max(1, |ln c|)
@@ -592,29 +592,17 @@ def _simulate_with_energy_balance(
 
     Temperature is the last state, and ρC_p dT/dt = -Σ_j ΔrH_j(T) φ_j(c, T):
     the heat a reaction releases per mole times how fast it runs, spread over
-    the heat capacity of the solvent mixture at that moment.
+    the heat capacity of the solvent mixture at that moment. The right-hand side
+    and its Jacobian are the model's energy_balance_residual and
+    energy_balance_jacobian, so an implicit method needs no differencing.
     """
     if callable(T0):
         raise ValueError(
             "With solvent_composition the temperature is a state of the energy "
             "balance, so T must be its initial value, not a programme."
         )
-    if model.equilibrium_rows():
-        raise NotImplementedError(
-            "The energy balance does not include equilibrium-mode reactions yet: "
-            "their heat depends on how fast each equilibrium shifts, which the "
-            "constraint does not provide. Use mode='kinetic' with a fast rate "
-            "constant for them."
-        )
-
-    kinetic = [j for j, rxn in enumerate(model.reactions) if rxn.mode == "kinetic"]
-    unknown = [model.reactions[j].stoichiometry_str for j in kinetic
-               if model.reactions[j].reaction_enthalpy(T0) is None]
-    if unknown:
-        raise ValueError(
-            f"The energy balance needs every reaction's enthalpy, but none is known "
-            f"for {unknown}. Give such a reaction enthalpy=... [J/mol]."
-        )
+    # Raises for equilibrium-mode reactions or a reaction of unknown enthalpy.
+    model._energy_balance_reactions(T0)
 
     solvents = _solvent_heat_capacities(model, solvent_composition)
 
@@ -629,26 +617,27 @@ def _simulate_with_energy_balance(
         return sum(fraction(value, t) * per_volume for value, per_volume in solvents)
 
     n = model.n_species
+    prescribed = set(prescribed_indices)
 
-    def rhs(t, y):
+    def concentrations(y: np.ndarray, t: float) -> np.ndarray:
         c = y[:n].copy()
-        T = y[n]
         for idx, val in prescribed_indices.items():
             c[idx] = val(t) if callable(val) else val
-        state = State(c=c, T=T, species_names=list(model.species_names))
-        aux = model.make_aux(state)
+        return c
 
-        dc_dt = np.zeros(n)
-        heat = 0.0
-        for j in kinetic:
-            rxn = model.reactions[j]
-            flux = rxn.flux(state, aux, T)
-            dc_dt += model.S[:, j] * flux
-            heat -= rxn.reaction_enthalpy(T) * flux
-        for idx in prescribed_indices:
-            dc_dt[idx] = 0.0
-        return np.append(dc_dt, heat / heat_capacity(t))
+    def rhs(t, y):
+        return -model.energy_balance_residual(concentrations(y, t), None, y[n], None,
+                                              heat_capacity(t), prescribed)
 
+    def jac(t, y):
+        jacobian = -model.energy_balance_jacobian(concentrations(y, t), y[n],
+                                                  heat_capacity(t), prescribed)
+        # A prescribed concentration is set from outside, so its state has no effect.
+        jacobian[:, list(prescribed)] = 0.0
+        return jacobian
+
+    # Only the implicit methods use a Jacobian; the others would warn about it.
+    options = {"jac": jac} if method in ("Radau", "BDF", "LSODA") else {}
     result = solve_ivp(
         rhs,
         t_span,
@@ -658,6 +647,7 @@ def _simulate_with_energy_balance(
         rtol=rtol,
         atol=atol,
         dense_output=True,
+        **options,
     )
 
     # Concentrations stay in .y, as everywhere else; the temperature moves to ["T"].

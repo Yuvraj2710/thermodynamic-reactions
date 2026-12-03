@@ -7,12 +7,21 @@ from abc import ABC, abstractmethod
 import numpy as np
 
 R = 8.314462618  # J/(mol·K)
+TEMPERATURE_STEP = 1e-5  # relative temperature step for dk/dT by differences
 
 
 class RateConstantBase(ABC):
     @abstractmethod
     def kf(self, T: float) -> float:
         """Forward rate constant at temperature T [K]."""
+
+    def dkf_dT(self, T: float) -> float:
+        """dk/dT [units of k per K].
+
+        Differenced from kf here; the closed forms override it exactly.
+        """
+        h = TEMPERATURE_STEP * T
+        return (self.kf(T + h) - self.kf(T - h)) / (2.0 * h)
 
 
 class RateConstantFixed(RateConstantBase):
@@ -23,6 +32,9 @@ class RateConstantFixed(RateConstantBase):
 
     def kf(self, T: float) -> float:
         return self._kf
+
+    def dkf_dT(self, T: float) -> float:
+        return 0.0
 
 
 class RateConstantArrhenius(RateConstantBase):
@@ -40,6 +52,9 @@ class RateConstantArrhenius(RateConstantBase):
     def kf(self, T: float) -> float:
         return self.A * np.exp(-self.Ea / (R * T))
 
+    def dkf_dT(self, T: float) -> float:
+        return self.kf(T) * self.Ea / (R * T**2)
+
 
 class RateConstantPolynomial(RateConstantBase):
     """k(T) = exp(b0 + b1*T + b2*T² + ...), ascending power order."""
@@ -50,6 +65,9 @@ class RateConstantPolynomial(RateConstantBase):
     def kf(self, T: float) -> float:
         ln_k = np.polyval(self.coeffs[::-1], T)
         return np.exp(ln_k)
+
+    def dkf_dT(self, T: float) -> float:
+        return self.kf(T) * np.polyval(np.polyder(self.coeffs[::-1]), T)
 
 
 class RateConstantTabulated(RateConstantBase):
