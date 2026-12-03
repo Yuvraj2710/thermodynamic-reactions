@@ -46,7 +46,10 @@ jobs:
       - name: Install SUNDIALS
         run: brew install sundials
       - name: Install with scikits.odes
-        run: SUNDIALS_INST="$(brew --prefix sundials)" python -m pip install -e ".[dev,ida]"
+        # Homebrew builds SUNDIALS with MPI, so its headers include mpi.h.
+        run: >-
+          SUNDIALS_INST="$(brew --prefix sundials)" CPATH="$(brew --prefix open-mpi)/include"
+          python -m pip install -e ".[dev,ida]"
       - name: Check that scikits.odes loads
         # The IDA tests skip themselves without it, which here would hide a broken build.
         run: python -c "from scikits.odes import dae"
