@@ -30,10 +30,13 @@ pytest
 Requires Python 3.10+, numpy and scipy.
 
 `simulate(method="ida")` also needs scikits.odes, which builds against an installed
-SUNDIALS (on macOS, `brew install sundials`):
+SUNDIALS. Homebrew builds SUNDIALS with MPI, so on macOS the build needs Open MPI's
+headers too:
 
 ```sh
-SUNDIALS_INST=$(brew --prefix sundials) pip install -e ".[ida]"
+brew install sundials
+SUNDIALS_INST=$(brew --prefix sundials) CPATH=$(brew --prefix open-mpi)/include \
+    pip install -e ".[ida]"
 ```
 
 The compiled reaction model in [`cpp/`](cpp/) builds into the open-source
