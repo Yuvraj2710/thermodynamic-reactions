@@ -74,6 +74,22 @@ class ReactionBase(ABC):
         """d(equilibrium_residual)/dc_k for every species, or None to difference it."""
         return None
 
+    def flux_temperature_derivative(
+        self, state: State, aux: AuxiliaryState, T: float, dlngamma_dT: np.ndarray
+    ) -> Optional[float]:
+        """∂φ/∂T at fixed composition, or None to have flux() differenced in T.
+
+        dlngamma_dT[i] is ∂ln(γ_i)/∂T, the temperature dependence of the activity
+        coefficients, which the model works out once for all reactions.
+        """
+        return None
+
+    def equilibrium_residual_temperature_derivative(
+        self, state: State, aux: AuxiliaryState, T: float, dlngamma_dT: np.ndarray
+    ) -> Optional[float]:
+        """∂(equilibrium_residual)/∂T at fixed composition, or None to difference it."""
+        return None
+
     def reaction_enthalpy(self, T: float) -> Optional[float]:
         """Standard reaction enthalpy ΔrH°(T) [J/mol] for the energy balance.
 
@@ -81,6 +97,14 @@ class ReactionBase(ABC):
         given no enthalpy.
         """
         return getattr(self, "_enthalpy", None)
+
+    def reaction_heat_capacity(self, T: float) -> float:
+        """ΔrCp°(T) = dΔrH°/dT [J/(mol·K)], which the energy balance Jacobian needs.
+
+        Differenced from reaction_enthalpy here, so a given constant enthalpy has none.
+        """
+        h = ENTHALPY_STEP * T
+        return (self.reaction_enthalpy(T + h) - self.reaction_enthalpy(T - h)) / (2.0 * h)
 
     def bind_species(self, species_names: list[str]) -> None:
         """Re-express this reaction's vectors on a global species ordering.
@@ -177,16 +201,14 @@ class MassActionReaction(ReactionBase):
     def reaction_enthalpy(self, T: float) -> Optional[float]:
         """The given enthalpy, or R T² d ln(kf/kr) / dT for a reversible reaction.
 
-        kf/kr plays the part of K, so Arrhenius constants give Ea_f - Ea_r.
+        kf/kr plays the part of K, so Arrhenius constants give Ea_f - Ea_r exactly.
         """
         if self._enthalpy is not None:
             return self._enthalpy
-        h = ENTHALPY_STEP * T
-        rates = [(self._kf.kf(t), self._kr.kf(t)) for t in (T + h, T - h)]
-        if any(kf <= 0.0 or kr <= 0.0 for kf, kr in rates):
+        kf, kr = self._kf.kf(T), self._kr.kf(T)
+        if kf <= 0.0 or kr <= 0.0:
             return None
-        (kf_up, kr_up), (kf_down, kr_down) = rates
-        return R * T**2 * (np.log(kf_up / kr_up) - np.log(kf_down / kr_down)) / (2.0 * h)
+        return R * T**2 * (self._kf.dkf_dT(T) / kf - self._kr.dkf_dT(T) / kr)
 
     def flux_gradient(
         self, state: State, aux: AuxiliaryState, T: float, dlngamma_dc: np.ndarray
@@ -195,6 +217,14 @@ class MassActionReaction(ReactionBase):
         c = state.c
         return (self._kf.kf(T) * _power_product_gradient(c, self.exponents_fwd)
                 - self._kr.kf(T) * _power_product_gradient(c, self.exponents_bwd))
+
+    def flux_temperature_derivative(
+        self, state: State, aux: AuxiliaryState, T: float, dlngamma_dT: np.ndarray
+    ) -> float:
+        # Only the rate constants move with temperature.
+        c = state.c
+        return (self._kf.dkf_dT(T) * _power_product(c, self.exponents_fwd)
+                - self._kr.dkf_dT(T) * _power_product(c, self.exponents_bwd))
 
     def equilibrium_residual(self, state: State, aux: AuxiliaryState, T: float) -> float:
         """ln(backward rate) - ln(forward rate), which is zero exactly where the net flux is.
@@ -277,6 +307,9 @@ class ThermodynamicReaction(ReactionBase):
     def reaction_enthalpy(self, T: float) -> float:
         return self._K.reaction_enthalpy(T)
 
+    def reaction_heat_capacity(self, T: float) -> float:
+        return self._K.reaction_heat_capacity(T)
+
     def flux_gradient(
         self, state: State, aux: AuxiliaryState, T: float, dlngamma_dc: np.ndarray
     ) -> np.ndarray:
@@ -293,6 +326,24 @@ class ThermodynamicReaction(ReactionBase):
         kf = self._kf.kf(T)
         return kf * d_product(self.exponents_fwd) - kf / self._K.K(T) * d_product(self.exponents_bwd)
 
+    def flux_temperature_derivative(
+        self, state: State, aux: AuxiliaryState, T: float, dlngamma_dT: np.ndarray
+    ) -> float:
+        # φ = k_f P_f - (k_f/K) P_r with P = ∏ a^e. k_f and K move with temperature,
+        # and so do the activities wherever γ depends on it:
+        #   ∂φ/∂T = (d ln k_f/dT) φ + k_r (d ln K/dT) P_r
+        #           + k_f P_f e_f·∂ln γ/∂T - k_r P_r e_r·∂ln γ/∂T
+        a = _activities(state.c, aux.gamma, aux.c_ref)
+        K = self._K.K(T)
+        kf = self._kf.kf(T)
+        kr = kf / K
+        p_fwd = _power_product(a, self.exponents_fwd)
+        p_bwd = _power_product(a, self.exponents_bwd)
+        return (self._kf.dkf_dT(T) * (p_fwd - p_bwd / K)
+                + kr * self._K.dlnK_dT(T) * p_bwd
+                + kf * p_fwd * (self.exponents_fwd @ dlngamma_dT)
+                - kr * p_bwd * (self.exponents_bwd @ dlngamma_dT))
+
     def equilibrium_residual_gradient(
         self, state: State, aux: AuxiliaryState, T: float, dlngamma_dc: np.ndarray
     ) -> np.ndarray:
@@ -303,6 +354,14 @@ class ThermodynamicReaction(ReactionBase):
         nu = np.where(active, self.stoichiometry_vec, 0.0)
         direct = np.divide(nu, state.c, out=np.zeros_like(nu), where=active)
         return direct + nu @ dlngamma_dc
+
+    def equilibrium_residual_temperature_derivative(
+        self, state: State, aux: AuxiliaryState, T: float, dlngamma_dT: np.ndarray
+    ) -> float:
+        # ∂/∂T (Σ_i ν_i ln a_i - ln K) = Σ_i ν_i ∂ln γ_i/∂T - d ln K/dT
+        a = _activities(state.c, aux.gamma, aux.c_ref)
+        nu = np.where(a > _LOG_FLOOR, self.stoichiometry_vec, 0.0)
+        return float(nu @ dlngamma_dT) - self._K.dlnK_dT(T)
 
     def equilibrium_residual(self, state: State, aux: AuxiliaryState, T: float) -> float:
         a = _activities(state.c, aux.gamma, aux.c_ref)
@@ -580,20 +639,15 @@ class ReactionModel:
 
         F depends on ċ only through the identity on the kinetic rows, so c_dot
         does not enter the result; it is accepted to match residual().
+        temperature_derivative() gives the remaining column, dF/dT.
         """
         c = np.asarray(c, dtype=float)
         state = State(c=c, T=T, species_names=list(self.species_names))
         aux = self.make_aux(state)
         dlngamma_dc = self._dlngamma_dc(state, aux)
 
-        jac = np.zeros((self.n_species, self.n_species))
-        for j, rxn in enumerate(self.reactions):
-            if rxn.mode != "kinetic":
-                continue
-            grad = rxn.flux_gradient(state, aux, T, dlngamma_dc)
-            if grad is None:
-                grad = self._difference(lambda s, a, r=rxn: r.flux(s, a, T), c, T)
-            jac -= np.outer(self.S[:, j], grad)
+        kinetic = self._kinetic_reactions()
+        jac = -self.S[:, kinetic] @ self._flux_gradients(state, aux, T, dlngamma_dc, kinetic)
 
         for j, row in self.equilibrium_rows():
             rxn = self.reactions[j]
@@ -644,6 +698,185 @@ class ReactionModel:
                 base = evaluate(c) if base is None else base
                 columns.append((evaluate(up) - base) / step)
         return np.stack(columns, axis=-1)
+
+    def temperature_derivative(
+        self,
+        c: np.ndarray,
+        c_dot: Optional[np.ndarray],
+        T: float,
+        prescribed: Optional[set[int]] = None,
+    ) -> np.ndarray:
+        """dF/dT of residual(c, ċ, T) at fixed composition: the column jacobian() leaves out.
+
+        Kinetic rows are -Σ_j ν_ij ∂φ_j/∂T. Rate and equilibrium constants move
+        with temperature, analytically for Arrhenius, van't Hoff, Kirchhoff and
+        polynomial forms and by differences for custom and tabulated ones, and
+        activities move with it where the activity model's A depends on T through
+        ε_r(T). Each equilibrium row is ∂(ln Q - ln K)/∂T. As in jacobian(),
+        c_dot does not enter.
+        """
+        c = np.asarray(c, dtype=float)
+        state = State(c=c, T=T, species_names=list(self.species_names))
+        aux = self.make_aux(state)
+        dlngamma_dT = self._dlngamma_dT(state, aux)
+
+        kinetic = self._kinetic_reactions()
+        derivative = -self.S[:, kinetic] @ self._flux_temperature_derivatives(
+            state, aux, T, dlngamma_dT, kinetic)
+
+        for j, row in self.equilibrium_rows():
+            rxn = self.reactions[j]
+            value = rxn.equilibrium_residual_temperature_derivative(state, aux, T, dlngamma_dT)
+            if value is None:
+                value = self._difference_T(
+                    lambda s, a, r=rxn: r.equilibrium_residual(s, a, s.T), c, T)
+            derivative[row] = value
+
+        if prescribed:
+            derivative[list(prescribed)] = 0.0
+        return derivative
+
+    def energy_balance_residual(
+        self,
+        c: np.ndarray,
+        c_dot: Optional[np.ndarray],
+        T: float,
+        T_dot: Optional[float],
+        rho_cp: float,
+        prescribed: Optional[set[int]] = None,
+    ) -> np.ndarray:
+        """Residual of the species and energy balances together, for y = [c, T]:
+
+            F_c = ċ - Σ_j ν_j φ_j(c, T)
+            F_T = Ṫ + Σ_j ΔrH_j(T) φ_j(c, T) / ρC_p
+
+        rho_cp is the volumetric heat capacity ρC_p [J/(m³·K)] at that moment,
+        taken as independent of c and T. F = 0 is an adiabatic batch. Prescribed
+        species have zero rows, as in residual().
+
+        Raises:
+            NotImplementedError: if the model has equilibrium-mode reactions.
+            ValueError: if a kinetic reaction's enthalpy is unknown.
+        """
+        kinetic = self._energy_balance_reactions(T)
+        c = np.asarray(c, dtype=float)
+        state = State(c=c, T=T, species_names=list(self.species_names))
+        aux = self.make_aux(state)
+        flux = np.array([self.reactions[j].flux(state, aux, T) for j in kinetic])
+        enthalpy = np.array([self.reactions[j].reaction_enthalpy(T) for j in kinetic])
+
+        res = np.empty(self.n_species + 1)
+        res[:-1] = -(self.S[:, kinetic] @ flux)
+        if c_dot is not None:
+            res[:-1] += c_dot
+        if prescribed:
+            res[list(prescribed)] = 0.0
+        res[-1] = (T_dot or 0.0) + enthalpy @ flux / rho_cp
+        return res
+
+    def energy_balance_jacobian(
+        self,
+        c: np.ndarray,
+        T: float,
+        rho_cp: float,
+        prescribed: Optional[set[int]] = None,
+    ) -> np.ndarray:
+        """dF/dy of energy_balance_residual for y = [c, T], in block form:
+
+            [[ -S ∂φ/∂c,              -S ∂φ/∂T                        ],
+             [ ΔrH · ∂φ/∂c / ρC_p,    (ΔrCp · φ + ΔrH · ∂φ/∂T) / ρC_p ]]
+
+        ∂φ/∂c is as in jacobian(), ∂φ/∂T as in temperature_derivative(), and
+        ΔrCp = dΔrH/dT. F depends on ċ and Ṫ only through the identity.
+
+        Raises:
+            NotImplementedError: if the model has equilibrium-mode reactions.
+            ValueError: if a kinetic reaction's enthalpy is unknown.
+        """
+        kinetic = self._energy_balance_reactions(T)
+        c = np.asarray(c, dtype=float)
+        state = State(c=c, T=T, species_names=list(self.species_names))
+        aux = self.make_aux(state)
+        gradients = self._flux_gradients(state, aux, T, self._dlngamma_dc(state, aux), kinetic)
+        dflux_dT = self._flux_temperature_derivatives(
+            state, aux, T, self._dlngamma_dT(state, aux), kinetic)
+        flux = np.array([self.reactions[j].flux(state, aux, T) for j in kinetic])
+        enthalpy = np.array([self.reactions[j].reaction_enthalpy(T) for j in kinetic])
+        delta_cp = np.array([self.reactions[j].reaction_heat_capacity(T) for j in kinetic])
+
+        n = self.n_species
+        S = self.S[:, kinetic]
+        jac = np.zeros((n + 1, n + 1))
+        jac[:n, :n] = -S @ gradients
+        jac[:n, n] = -S @ dflux_dT
+        if prescribed:
+            jac[list(prescribed), :] = 0.0
+        jac[n, :n] = enthalpy @ gradients / rho_cp
+        jac[n, n] = (delta_cp @ flux + enthalpy @ dflux_dT) / rho_cp
+        return jac
+
+    def _kinetic_reactions(self) -> list[int]:
+        return [j for j, rxn in enumerate(self.reactions) if rxn.mode == "kinetic"]
+
+    def _energy_balance_reactions(self, T: float) -> list[int]:
+        """The kinetic reactions, once it is clear the energy balance can take them."""
+        if self.equilibrium_rows():
+            raise NotImplementedError(
+                "The energy balance does not include equilibrium-mode reactions yet: "
+                "their heat depends on how fast each equilibrium shifts, which the "
+                "constraint does not provide. Use mode='kinetic' with a fast rate "
+                "constant for them."
+            )
+        kinetic = self._kinetic_reactions()
+        unknown = [self.reactions[j].stoichiometry_str for j in kinetic
+                   if self.reactions[j].reaction_enthalpy(T) is None]
+        if unknown:
+            raise ValueError(
+                f"The energy balance needs every reaction's enthalpy, but none is known "
+                f"for {unknown}. Give such a reaction enthalpy=... [J/mol]."
+            )
+        return kinetic
+
+    def _flux_gradients(self, state: State, aux: AuxiliaryState, T: float,
+                        dlngamma_dc: np.ndarray, reactions: list[int]) -> np.ndarray:
+        """dφ_j/dc for each listed reaction, one row per reaction."""
+        rows = []
+        for j in reactions:
+            rxn = self.reactions[j]
+            grad = rxn.flux_gradient(state, aux, T, dlngamma_dc)
+            if grad is None:
+                grad = self._difference(lambda s, a, r=rxn: r.flux(s, a, T), state.c, T)
+            rows.append(grad)
+        return np.reshape(rows, (len(reactions), self.n_species))
+
+    def _flux_temperature_derivatives(self, state: State, aux: AuxiliaryState, T: float,
+                                      dlngamma_dT: np.ndarray, reactions: list[int]) -> np.ndarray:
+        """∂φ_j/∂T at fixed composition for each listed reaction."""
+        values = np.empty(len(reactions))
+        for k, j in enumerate(reactions):
+            rxn = self.reactions[j]
+            value = rxn.flux_temperature_derivative(state, aux, T, dlngamma_dT)
+            if value is None:
+                value = self._difference_T(lambda s, a, r=rxn: r.flux(s, a, s.T), state.c, T)
+            values[k] = value
+        return values
+
+    def _dlngamma_dT(self, state: State, aux: AuxiliaryState) -> np.ndarray:
+        """∂ln(γ_i)/∂T at fixed composition."""
+        value = self.activity_model.dlngamma_dT(state, aux, self.charges)
+        if value is not None:
+            return np.asarray(value, dtype=float)
+        # A user-supplied model offers no derivative, so ln γ is differenced whole.
+        return self._difference_T(lambda s, a: np.log(a.gamma), state.c, state.T)
+
+    def _difference_T(self, fn, c: np.ndarray, T: float) -> np.ndarray:
+        """Central difference of fn(state, aux) in temperature at fixed composition."""
+        def evaluate(t: float):
+            s = State(c=c, T=t, species_names=list(self.species_names))
+            return np.asarray(fn(s, self.make_aux(s)), dtype=float)
+
+        h = ENTHALPY_STEP * T
+        return (evaluate(T + h) - evaluate(T - h)) / (2.0 * h)
 
     def equilibrium_rows(self) -> list[tuple[int, int]]:
         """Pair each equilibrium reaction with the state row it replaces.

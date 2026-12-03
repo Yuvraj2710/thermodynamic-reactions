@@ -131,6 +131,15 @@ which may be callables `x(t)`, so a solvent gradient changes it as it runs. Ever
 `simulate` result reports its temperature in `result["T"]`. Equilibrium-mode
 reactions are not part of the energy balance yet.
 
+`simulate` gives Radau, BDF and LSODA the analytic Jacobian of the coupled system in
+`[c, T]`. `ReactionModel` exposes the parts: `temperature_derivative` is the temperature
+column of the residual, which `jacobian` leaves out, and `energy_balance_residual` and
+`energy_balance_jacobian` are the coupled system and its Jacobian. The temperature
+derivatives are closed forms for Arrhenius and polynomial rate constants and for van't
+Hoff (with or without heat capacity) and polynomial equilibrium constants. They include
+the change in the activity coefficients when `epsilon_r` makes them temperature
+dependent. Tabulated constants and custom reactions or activity models are differenced.
+
 ## Non-ideality
 
 An activity model plus an ionic strength model make the apparent equilibrium
@@ -208,7 +217,7 @@ details.
 | `ionic_strength` | ideal, background, fixed |
 | `activity` | ideal, extended Debye-Hückel, Davies, custom |
 | `rate_laws` | Michaelis-Menten, Hill, custom; `ModulatedRate` with `BellModulator` for pH-dependent enzyme activity |
-| `reactions` | `MassActionReaction`, `ThermodynamicReaction`, `EnzymaticReaction`, `CustomReaction`, `ReactionModel` with `residual` and its analytic `jacobian` |
+| `reactions` | `MassActionReaction`, `ThermodynamicReaction`, `EnzymaticReaction`, `CustomReaction`, `ReactionModel` with `residual`, its analytic `jacobian` and `temperature_derivative`, and `energy_balance_residual` / `energy_balance_jacobian` |
 | `solver` | `solve_equilibrium`, `simulate` with scipy's integrators or SUNDIALS IDA (`method="ida"`) |
 | `formulation` | `Solution`, turning a buffer recipe into initial and prescribed concentrations |
 | `common` | buffer systems with published thermodynamic data |
@@ -229,7 +238,7 @@ reactions are added.
 
 ## Validation
 
-264 tests, including the reference cases:
+303 tests, including the reference cases:
 
 - `K = 4` with 1000 mol/m³ of A gives exactly 200/800
 - Davies `gamma(H+)` at `I = 150 mM`, 25 °C is 0.7600
@@ -240,6 +249,8 @@ reactions are added.
 - conserved moieties from the null space match the expected mass balances
 - the analytic `ReactionModel.jacobian` matches finite differences of the residual to
   about 1e-9, activity coupling included
+- `temperature_derivative` and `energy_balance_jacobian` match finite differences to
+  about 1e-9, including the drift of the activity coefficients through `epsilon_r(T)`
 - the documented adiabatic run heats from 298.150 K to 302.327 K with c_B reaching
   873.74 mol/m³, and holds `ρCp·T + ΔH·c_B` constant to about 1e-15
 - `method="ida"` reproduces the documented `c_A(3 s) = 200.4425` and holds every

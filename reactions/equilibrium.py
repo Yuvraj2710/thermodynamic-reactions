@@ -18,13 +18,25 @@ class EquilibriumConstantBase(ABC):
     def K(self, T: float) -> float:
         """Dimensionless equilibrium constant at temperature T [K]."""
 
-    def reaction_enthalpy(self, T: float) -> float:
-        """Standard reaction enthalpy ΔrH°(T) = R T² d ln K / dT [J/mol].
+    def dlnK_dT(self, T: float) -> float:
+        """d ln K / dT [1/K].
 
         Differenced from K here; the closed forms override it exactly.
         """
         h = ENTHALPY_STEP * T
-        return R * T**2 * (np.log(self.K(T + h)) - np.log(self.K(T - h))) / (2.0 * h)
+        return (np.log(self.K(T + h)) - np.log(self.K(T - h))) / (2.0 * h)
+
+    def reaction_enthalpy(self, T: float) -> float:
+        """Standard reaction enthalpy ΔrH°(T) = R T² d ln K / dT [J/mol]."""
+        return R * T**2 * self.dlnK_dT(T)
+
+    def reaction_heat_capacity(self, T: float) -> float:
+        """Standard reaction heat capacity ΔrCp°(T) = dΔrH°/dT [J/(mol·K)].
+
+        Differenced from the enthalpy here; the closed forms override it exactly.
+        """
+        h = ENTHALPY_STEP * T
+        return (self.reaction_enthalpy(T + h) - self.reaction_enthalpy(T - h)) / (2.0 * h)
 
 
 class EquilibriumConstant(EquilibriumConstantBase):
@@ -36,7 +48,13 @@ class EquilibriumConstant(EquilibriumConstantBase):
     def K(self, T: float) -> float:
         return self._K
 
+    def dlnK_dT(self, T: float) -> float:
+        return 0.0
+
     def reaction_enthalpy(self, T: float) -> float:
+        return 0.0
+
+    def reaction_heat_capacity(self, T: float) -> float:
         return 0.0
 
 
@@ -57,8 +75,14 @@ class EquilibriumConstantVantHoff(EquilibriumConstantBase):
     def K(self, T: float) -> float:
         return np.exp(-self.dH / (R * T) + self.dS / R)
 
+    def dlnK_dT(self, T: float) -> float:
+        return self.dH / (R * T**2)
+
     def reaction_enthalpy(self, T: float) -> float:
         return self.dH
+
+    def reaction_heat_capacity(self, T: float) -> float:
+        return 0.0
 
 
 class EquilibriumConstantVantHoffCp(EquilibriumConstantBase):
@@ -85,8 +109,14 @@ class EquilibriumConstantVantHoffCp(EquilibriumConstantBase):
         dS_T = self.dS_ref + self.dCp * np.log(T / self.T_ref)
         return np.exp(-dH_T / (R * T) + dS_T / R)
 
+    def dlnK_dT(self, T: float) -> float:
+        return self.reaction_enthalpy(T) / (R * T**2)
+
     def reaction_enthalpy(self, T: float) -> float:
         return self.dH_ref + self.dCp * (T - self.T_ref)
+
+    def reaction_heat_capacity(self, T: float) -> float:
+        return self.dCp
 
 
 class EquilibriumConstantCustom(EquilibriumConstantBase):
@@ -130,8 +160,16 @@ class EquilibriumConstantPolynomial(EquilibriumConstantBase):
         ln_K = np.polyval(self.coeffs[::-1], T)
         return np.exp(ln_K)
 
+    def dlnK_dT(self, T: float) -> float:
+        return np.polyval(np.polyder(self.coeffs[::-1]), T)
+
     def reaction_enthalpy(self, T: float) -> float:
-        return R * T**2 * np.polyval(np.polyder(self.coeffs[::-1]), T)
+        return R * T**2 * self.dlnK_dT(T)
+
+    def reaction_heat_capacity(self, T: float) -> float:
+        # d/dT [R T² p'(T)] = R (2 T p'(T) + T² p''(T)), with ln K = p(T)
+        p = self.coeffs[::-1]
+        return R * (2.0 * T * np.polyval(np.polyder(p), T) + T**2 * np.polyval(np.polyder(p, 2), T))
 
 
 def pKa(

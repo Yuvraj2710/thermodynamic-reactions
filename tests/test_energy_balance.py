@@ -80,8 +80,9 @@ def test_mass_action_enthalpy_from_activation_energies():
     rxn = rx.MassActionReaction("A <-> B",
                                 kf=rx.RateConstantArrhenius(A=1e6, Ea=40e3),
                                 kr=rx.RateConstantArrhenius(A=1e7, Ea=60e3))
-    assert rxn.reaction_enthalpy(310.0) == pytest.approx(-20e3, rel=1e-6)
-    assert rx.MassActionReaction("A <-> B", kf=2.0, kr=0.5).reaction_enthalpy(310.0) == pytest.approx(0.0, abs=1e-6)
+    assert rxn.reaction_enthalpy(310.0) == pytest.approx(-20e3, rel=1e-12)
+    assert rxn.reaction_heat_capacity(310.0) == pytest.approx(0.0, abs=1e-6)
+    assert rx.MassActionReaction("A <-> B", kf=2.0, kr=0.5).reaction_enthalpy(310.0) == 0.0
 
 
 def test_enthalpy_is_unknown_without_thermodynamics_unless_given():
