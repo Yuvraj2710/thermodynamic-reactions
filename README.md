@@ -1,5 +1,7 @@
 # reactions
 
+[![CI](https://github.com/Yuvraj2710/thermodynamic-reactions/actions/workflows/ci.yml/badge.svg)](https://github.com/Yuvraj2710/thermodynamic-reactions/actions/workflows/ci.yml)
+
 Thermodynamically consistent reaction source terms for chromatography and reactor models,
 with a compiled C++ reaction model that runs them inside a column simulation.
 
@@ -239,6 +241,10 @@ reactions are added.
   873.74 mol/m³, and holds `ρCp·T + ΔH·c_B` constant to about 1e-15
 - `method="ida"` reproduces the documented `c_A(3 s) = 200.4425` and holds every
   equilibrium to 1e-10 along the trajectory, agreeing with Radau
+
+CI runs the suite and pyflakes on every pull request: on Linux for Python 3.10 to 3.15,
+and on macOS with SUNDIALS from Homebrew so that the IDA tests run too. The integration
+tests need the built solver, so they run locally only.
 
 The C++ model is checked separately against the solver's own machinery: bit-identical to
 its `MASS_ACTION_LAW` model in the ideal limit with `c_ref = 1`, analytic Jacobian matching
