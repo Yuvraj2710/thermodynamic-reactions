@@ -292,6 +292,8 @@ def simulate(
     atol: float = 1e-10,
     method: str = "Radau",
     solvent_composition: Optional[dict[str, Union[float, Callable[[float], float]]]] = None,
+    heat_transfer: Optional[Union[float, Callable[[float], float]]] = None,
+    T_surroundings: Optional[Union[float, Callable[[float], float]]] = None,
 ):
     """Integrate the reactions forward in time.
 
@@ -299,13 +301,16 @@ def simulate(
     held as algebraic constraints at every time: their composition follows the
     totals they conserve and K(T) at that moment, with no lag.
 
-    Giving solvent_composition turns on the energy balance of an adiabatic
-    batch: temperature becomes a state, starting from T, and follows
-    ρC_p(t) dT/dt = -Σ_j ΔrH_j(T) r_j, with ρC_p from the solvent mixture. A
-    kinetic reaction runs at its flux; an equilibrium reaction shifts as the
-    composition and temperature move it, and the heat of that shift counts
-    (see ReactionModel.energy_balance_rates). The start is equilibrated at T, so
-    T is the temperature once the equilibria have settled.
+    Giving solvent_composition turns on the energy balance of a batch:
+    temperature becomes a state, starting from T, and follows
+
+        ρC_p(t) dT/dt = -Σ_j ΔrH_j(T) r_j + UA/V · (T_surroundings - T)
+
+    with ρC_p from the solvent mixture. A kinetic reaction runs at its flux; an
+    equilibrium reaction shifts as the composition and temperature move it, and
+    the heat of that shift counts (see ReactionModel.energy_balance_rates). The
+    batch is adiabatic unless heat_transfer gives it UA/V. The start is
+    equilibrated at T, so T is the temperature once the equilibria have settled.
 
     Parameters:
         model: assembled ReactionModel
@@ -326,6 +331,11 @@ def simulate(
             species name, as a number or a callable t -> fraction. Each solvent
             needs a molar mass, density and heat capacity. Turns on the energy
             balance, which then needs every reaction's enthalpy.
+        heat_transfer: UA/V [W/(m³·K)], the heat exchanged with the surroundings
+            per volume and per kelvin of difference, as a number or a callable
+            t -> value. Needs solvent_composition.
+        T_surroundings: temperature of the surroundings, a bath or a jacket [K],
+            as a number or a callable t -> T. Defaults to the starting T.
 
     Returns:
         scipy OdeResult with .t (times), .y (concentrations, shape n_species x
@@ -335,7 +345,9 @@ def simulate(
         ConvergenceError: if the equilibrium constraints cannot be solved at some
             point of the integration.
         ValueError: for an energy balance with a temperature programme, a reaction
-            of unknown enthalpy, or a solvent without a heat capacity.
+            of unknown enthalpy, or a solvent without a heat capacity; for
+            heat_transfer without solvent_composition, a negative one, or
+            T_surroundings without heat_transfer.
         NotImplementedError: for an energy balance with method="ida".
         ImportError: for method="ida" without scikits.odes.
     """
@@ -354,6 +366,19 @@ def simulate(
 
     t_eval = np.linspace(t_span[0], t_span[1], n_points)
 
+    if heat_transfer is not None and solvent_composition is None:
+        raise ValueError(
+            "heat_transfer is part of the energy balance, which solvent_composition "
+            "turns on: give the solvent mixture too."
+        )
+    if T_surroundings is not None and heat_transfer is None:
+        raise ValueError(
+            "T_surroundings needs heat_transfer, the UA/V [W/(m³·K)] through which "
+            "the batch exchanges heat with them."
+        )
+    if heat_transfer is not None and not callable(heat_transfer) and heat_transfer < 0.0:
+        raise ValueError(f"heat_transfer must not be negative, got {heat_transfer}.")
+
     if method.lower() == "ida":
         if solvent_composition is not None:
             raise NotImplementedError(
@@ -367,7 +392,7 @@ def simulate(
     if solvent_composition is not None:
         return _simulate_with_energy_balance(
             model, c_init, prescribed_indices, T_val, solvent_composition,
-            t_span, t_eval, rtol, atol, method,
+            t_span, t_eval, rtol, atol, method, heat_transfer, T_surroundings,
         )
 
     eq_reactions = [j for j, _ in model.equilibrium_rows()]
@@ -586,12 +611,15 @@ def _simulate_with_energy_balance(
     rtol: float,
     atol: float,
     method: str,
+    heat_transfer: Optional[Union[float, Callable[[float], float]]] = None,
+    T_surroundings: Optional[Union[float, Callable[[float], float]]] = None,
 ):
-    """Integrates the reactions together with an adiabatic energy balance.
+    """Integrates the reactions together with the energy balance of a batch.
 
-    Temperature is the last state, and ρC_p dT/dt = -Σ_j ΔrH_j(T) r_j: the heat
-    a reaction releases per mole times how fast it runs, spread over the heat
-    capacity of the solvent mixture at that moment. For a kinetic model the
+    Temperature is the last state, and ρC_p dT/dt = -Σ_j ΔrH_j(T) r_j + q: the
+    heat a reaction releases per mole times how fast it runs, plus the heat
+    q = UA/V·(T_surroundings - T) taken up from the surroundings, spread over the
+    heat capacity of the solvent mixture at that moment. For a kinetic model the
     right-hand side and its Jacobian are the model's energy_balance_residual and
     energy_balance_jacobian, so an implicit method needs no differencing. With
     equilibrium reactions the temperature joins the conserved totals that
@@ -607,21 +635,30 @@ def _simulate_with_energy_balance(
 
     solvents = _solvent_heat_capacities(model, solvent_composition)
 
-    def fraction(value, t):
+    def at(value, t):
         return value(t) if callable(value) else value
 
-    total = sum(fraction(value, t_span[0]) for value in solvent_composition.values())
+    total = sum(at(value, t_span[0]) for value in solvent_composition.values())
     if abs(total - 1.0) > 1e-6:
         raise ValueError(f"Solvent volume fractions must sum to 1, but sum to {total}.")
 
     def heat_capacity(t: float) -> float:
-        return sum(fraction(value, t) * per_volume for value, per_volume in solvents)
+        return sum(at(value, t) * per_volume for value, per_volume in solvents)
+
+    surroundings = T0 if T_surroundings is None else T_surroundings
+
+    def heat_flow(t: float, T: float) -> float:
+        """Heat taken up from the surroundings [W/m³]; none for an adiabatic batch."""
+        if heat_transfer is None:
+            return 0.0
+        return at(heat_transfer, t) * (at(surroundings, t) - T)
 
     eq_reactions = [j for j, _ in model.equilibrium_rows()]
     if eq_reactions:
         return _simulate_with_equilibria(
             model, c_init, prescribed_indices, float(T0), eq_reactions,
-            t_span, t_eval, rtol, atol, method, heat_capacity=heat_capacity,
+            t_span, t_eval, rtol, atol, method,
+            heat_capacity=heat_capacity, heat_flow=heat_flow,
         )
 
     n = model.n_species
@@ -635,13 +672,16 @@ def _simulate_with_energy_balance(
 
     def rhs(t, y):
         return -model.energy_balance_residual(concentrations(y, t), None, y[n], None,
-                                              heat_capacity(t), prescribed)
+                                              heat_capacity(t), prescribed, heat_flow(t, y[n]))
 
     def jac(t, y):
-        jacobian = -model.energy_balance_jacobian(concentrations(y, t), y[n],
-                                                  heat_capacity(t), prescribed)
+        rho_cp = heat_capacity(t)
+        jacobian = -model.energy_balance_jacobian(concentrations(y, t), y[n], rho_cp, prescribed)
         # A prescribed concentration is set from outside, so its state has no effect.
         jacobian[:, list(prescribed)] = 0.0
+        # The exchange UA/V·(T_surroundings - T) falls as the batch warms.
+        if heat_transfer is not None:
+            jacobian[n, n] -= at(heat_transfer, t) / rho_cp
         return jacobian
 
     # Only the implicit methods use a Jacobian; the others would warn about it.
@@ -683,6 +723,7 @@ def _simulate_with_equilibria(
     atol: float,
     method: str,
     heat_capacity: Optional[Callable[[float], float]] = None,
+    heat_flow: Optional[Callable[[float, float], float]] = None,
 ):
     """Integrates kinetic reactions while holding equilibrium reactions as constraints.
 
@@ -692,11 +733,12 @@ def _simulate_with_equilibria(
     composition is recovered from them at every evaluation by solving the
     equilibrium constraints, exactly as solve_equilibrium does.
 
-    With heat_capacity, a callable t -> ρC_p, the batch is adiabatic: the
+    With heat_capacity, a callable t -> ρC_p, the energy balance is on: the
     temperature joins the totals as the last state, starting from T_val, and
     moves as ReactionModel.energy_balance_rates gives, which counts the heat of
-    every equilibrium shift. The rate of a prescribed programme, which shifts the
-    equilibria it takes part in, is differenced in time.
+    every equilibrium shift and heat_flow(t, T), the heat taken up from outside.
+    The rate of a prescribed programme, which shifts the equilibria it takes part
+    in, is differenced in time.
     """
     free = [i for i in range(model.n_species) if i not in prescribed_indices]
     # As in solve_equilibrium, a prescribed species is buffered from outside and
@@ -748,7 +790,8 @@ def _simulate_with_equilibria(
         c = composition(totals, T, t)
         if not adiabatic:
             return moieties.T @ model.source_term(c, T)[free]
-        c_dot, T_dot = model.energy_balance_rates(c, T, heat_capacity(t), driven(t))
+        q = heat_flow(t, T) if heat_flow is not None else 0.0
+        c_dot, T_dot = model.energy_balance_rates(c, T, heat_capacity(t), driven(t), q)
         return np.append(moieties.T @ c_dot[free], T_dot)
 
     result = solve_ivp(

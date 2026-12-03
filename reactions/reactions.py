@@ -739,14 +739,16 @@ class ReactionModel:
         T_dot: Optional[float],
         rho_cp: float,
         prescribed: Optional[set[int]] = None,
+        heat_flow: float = 0.0,
     ) -> np.ndarray:
         """Residual of the species and energy balances together, for y = [c, T]:
 
             F_c = ċ - Σ_j ν_j φ_j(c, T)
-            F_T = Ṫ + Σ_j ΔrH_j(T) φ_j(c, T) / ρC_p
+            F_T = Ṫ + (Σ_j ΔrH_j(T) φ_j(c, T) - q) / ρC_p
 
         rho_cp is the volumetric heat capacity ρC_p [J/(m³·K)] at that moment,
-        taken as independent of c and T. F = 0 is an adiabatic batch. Prescribed
+        taken as independent of c and T, and heat_flow is q, the heat flowing in
+        from outside [W/m³]. With q = 0, F = 0 is an adiabatic batch. Prescribed
         species have zero rows, as in residual().
 
         Raises:
@@ -767,7 +769,7 @@ class ReactionModel:
             res[:-1] += c_dot
         if prescribed:
             res[list(prescribed)] = 0.0
-        res[-1] = (T_dot or 0.0) + enthalpy @ flux / rho_cp
+        res[-1] = (T_dot or 0.0) + (enthalpy @ flux - heat_flow) / rho_cp
         return res
 
     def energy_balance_jacobian(
@@ -783,7 +785,10 @@ class ReactionModel:
              [ ΔrH · ∂φ/∂c / ρC_p,    (ΔrCp · φ + ΔrH · ∂φ/∂T) / ρC_p ]]
 
         ∂φ/∂c is as in jacobian(), ∂φ/∂T as in temperature_derivative(), and
-        ΔrCp = dΔrH/dT. F depends on ċ and Ṫ only through the identity.
+        ΔrCp = dΔrH/dT. F depends on ċ and Ṫ only through the identity. A heat
+        flow given to the residual is taken as fixed, so it does not enter; one
+        that moves with T, as an exchange with the surroundings does, adds
+        -(dq/dT)/ρC_p to the corner.
 
         Raises:
             NotImplementedError: if the model has equilibrium-mode reactions;
@@ -818,8 +823,9 @@ class ReactionModel:
         T: float,
         rho_cp: float,
         prescribed: Optional[Union[set[int], dict[int, float]]] = None,
+        heat_flow: float = 0.0,
     ) -> tuple[np.ndarray, float]:
-        """dc/dt and dT/dt of an adiabatic batch whose composition is at every equilibrium.
+        """dc/dt and dT/dt of a batch whose composition is at every equilibrium.
 
         Kinetic reactions run at their fluxes φ. An equilibrium reaction has no
         rate of its own: it shifts at whatever rate r keeps its constraint
@@ -828,7 +834,7 @@ class ReactionModel:
         in time and adding the energy balance gives a linear system in r and Ṫ:
 
             ∂g/∂c · ċ + ∂g/∂T · Ṫ = 0,    ċ = S_kin φ + S_eq r
-            ρC_p Ṫ = -ΔrH_kin · φ - ΔrH_eq · r
+            ρC_p Ṫ = -ΔrH_kin · φ - ΔrH_eq · r + q
 
         The heat an equilibrium takes up as the temperature shifts it acts as a
         heat capacity of its own, on top of ρC_p. Only an independent set of
@@ -843,6 +849,8 @@ class ReactionModel:
                 the rate dc/dt [mol/(m³·s)] at which each is driven; a set means
                 they are constant. No reaction moves them, but a driven one shifts
                 every equilibrium it takes part in.
+            heat_flow: q, the heat flowing in from outside [W/m³]; zero for an
+                adiabatic batch
 
         Returns:
             (c_dot, T_dot): dc/dt [mol/(m³·s)] of every species, a prescribed one
@@ -864,7 +872,7 @@ class ReactionModel:
 
         c_dot = self.S[:, kinetic] @ flux
         c_dot[held] = [rates[i] for i in held]
-        T_dot = -float(enthalpy @ flux) / rho_cp
+        T_dot = (heat_flow - float(enthalpy @ flux)) / rho_cp
         if not equilibrium:
             return c_dot, T_dot
 
