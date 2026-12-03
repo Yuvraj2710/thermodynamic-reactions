@@ -20,6 +20,8 @@ RATE_STEP = 1e-7       # forward-difference step in c for rate rows, relative to
 TRACE = 1e-30          # mol/m³ starting level of a species absent from c0
 INNER_TOL = 1e-12      # equilibrium solve inside each right-hand side, kept well
 INNER_MAX_ITER = 100   # below the integrator's own tolerances
+PROGRAMME_STEP = 1e-6  # central-difference step in time for the rate of a prescribed
+                       # programme, relative to the length of t_span
 
 
 class ConvergenceError(RuntimeError):
@@ -299,7 +301,11 @@ def simulate(
 
     Giving solvent_composition turns on the energy balance of an adiabatic
     batch: temperature becomes a state, starting from T, and follows
-    ρC_p(t) dT/dt = -Σ_j ΔrH_j(T) φ_j(c, T), with ρC_p from the solvent mixture.
+    ρC_p(t) dT/dt = -Σ_j ΔrH_j(T) r_j, with ρC_p from the solvent mixture. A
+    kinetic reaction runs at its flux; an equilibrium reaction shifts as the
+    composition and temperature move it, and the heat of that shift counts
+    (see ReactionModel.energy_balance_rates). The start is equilibrated at T, so
+    T is the temperature once the equilibria have settled.
 
     Parameters:
         model: assembled ReactionModel
@@ -330,8 +336,7 @@ def simulate(
             point of the integration.
         ValueError: for an energy balance with a temperature programme, a reaction
             of unknown enthalpy, or a solvent without a heat capacity.
-        NotImplementedError: for an energy balance with equilibrium-mode reactions,
-            or with method="ida".
+        NotImplementedError: for an energy balance with method="ida".
         ImportError: for method="ida" without scikits.odes.
     """
     T_val = T if T is not None else model.default_T
@@ -367,12 +372,10 @@ def simulate(
 
     eq_reactions = [j for j, _ in model.equilibrium_rows()]
     if eq_reactions:
-        result = _simulate_with_equilibria(
+        return _simulate_with_equilibria(
             model, c_init, prescribed_indices, T_val, eq_reactions,
             t_span, t_eval, rtol, atol, method,
         )
-        result["T"] = _temperatures(T_val, result.t)
-        return result
 
     def rhs(t, c):
         current_T = T_val(t) if callable(T_val) else T_val
@@ -485,11 +488,7 @@ def _simulate_ida(
     # IDA needs a square system, so a reaction that is a combination of the
     # others, as around a cycle, gets no row: its constraint follows from
     # theirs. The start below is still solved against every one of them.
-    rows: list[int] = []
-    for k in range(len(eq_reactions)):
-        if np.linalg.matrix_rank(S_eq[:, rows + [k]]) > len(rows):
-            rows.append(k)
-    independent = [eq_reactions[k] for k in rows]
+    independent = model._independent_equilibria(prescribed_indices)
 
     # A consistent start: the initial composition moved onto the equilibria.
     start = np.maximum(c_init, TRACE)
@@ -588,21 +587,23 @@ def _simulate_with_energy_balance(
     atol: float,
     method: str,
 ):
-    """Integrates the kinetic reactions together with an adiabatic energy balance.
+    """Integrates the reactions together with an adiabatic energy balance.
 
-    Temperature is the last state, and ρC_p dT/dt = -Σ_j ΔrH_j(T) φ_j(c, T):
-    the heat a reaction releases per mole times how fast it runs, spread over
-    the heat capacity of the solvent mixture at that moment. The right-hand side
-    and its Jacobian are the model's energy_balance_residual and
-    energy_balance_jacobian, so an implicit method needs no differencing.
+    Temperature is the last state, and ρC_p dT/dt = -Σ_j ΔrH_j(T) r_j: the heat
+    a reaction releases per mole times how fast it runs, spread over the heat
+    capacity of the solvent mixture at that moment. For a kinetic model the
+    right-hand side and its Jacobian are the model's energy_balance_residual and
+    energy_balance_jacobian, so an implicit method needs no differencing. With
+    equilibrium reactions the temperature joins the conserved totals that
+    _simulate_with_equilibria advances.
     """
     if callable(T0):
         raise ValueError(
             "With solvent_composition the temperature is a state of the energy "
             "balance, so T must be its initial value, not a programme."
         )
-    # Raises for equilibrium-mode reactions or a reaction of unknown enthalpy.
-    model._energy_balance_reactions(T0)
+    # Raises for a reaction of unknown enthalpy.
+    model._heat_sources(T0, prescribed_indices)
 
     solvents = _solvent_heat_capacities(model, solvent_composition)
 
@@ -615,6 +616,13 @@ def _simulate_with_energy_balance(
 
     def heat_capacity(t: float) -> float:
         return sum(fraction(value, t) * per_volume for value, per_volume in solvents)
+
+    eq_reactions = [j for j, _ in model.equilibrium_rows()]
+    if eq_reactions:
+        return _simulate_with_equilibria(
+            model, c_init, prescribed_indices, float(T0), eq_reactions,
+            t_span, t_eval, rtol, atol, method, heat_capacity=heat_capacity,
+        )
 
     n = model.n_species
     prescribed = set(prescribed_indices)
@@ -674,6 +682,7 @@ def _simulate_with_equilibria(
     rtol: float,
     atol: float,
     method: str,
+    heat_capacity: Optional[Callable[[float], float]] = None,
 ):
     """Integrates kinetic reactions while holding equilibrium reactions as constraints.
 
@@ -682,11 +691,18 @@ def _simulate_with_equilibria(
     the integrator advances, driven by the kinetic reactions alone, and the full
     composition is recovered from them at every evaluation by solving the
     equilibrium constraints, exactly as solve_equilibrium does.
+
+    With heat_capacity, a callable t -> ρC_p, the batch is adiabatic: the
+    temperature joins the totals as the last state, starting from T_val, and
+    moves as ReactionModel.energy_balance_rates gives, which counts the heat of
+    every equilibrium shift. The rate of a prescribed programme, which shifts the
+    equilibria it takes part in, is differenced in time.
     """
     free = [i for i in range(model.n_species) if i not in prescribed_indices]
     # As in solve_equilibrium, a prescribed species is buffered from outside and
     # takes part in no conservation law.
     moieties = _moiety_basis(model.S[np.ix_(free, eq_reactions)])
+    adiabatic = heat_capacity is not None
 
     # A total made only of non-negative amounts cannot be negative, but the
     # integrator's own iterations can overshoot a total that sits at trace
@@ -703,28 +719,42 @@ def _simulate_with_equilibria(
             c[idx] = val(t) if callable(val) else val
         return c
 
+    step = PROGRAMME_STEP * (t_span[1] - t_span[0])
+
+    def driven(t: float) -> dict[int, float]:
+        return {idx: (val(t + step) - val(t - step)) / (2.0 * step) if callable(val) else 0.0
+                for idx, val in prescribed_indices.items()}
+
     # The log-space solve needs positive concentrations, so an absent species
     # starts at a trace level rather than at zero.
     start = with_prescribed(np.maximum(c_init, TRACE), t_span[0])
     totals_0 = moieties.T @ start[free]
     guess = [start]
 
-    def composition(totals: np.ndarray, t: float) -> np.ndarray:
+    def composition(totals: np.ndarray, T: float, t: float) -> np.ndarray:
         totals = np.where(nonnegative, np.maximum(totals, floor), totals)
         # Each solve starts from the previous one, which the integrator keeps close.
         c = _equilibrate(model, with_prescribed(guess[0], t), free, eq_reactions,
-                         moieties, totals, temperature(t), INNER_MAX_ITER, INNER_TOL)
+                         moieties, totals, T, INNER_MAX_ITER, INNER_TOL)
         guess[0] = c
         return c
 
-    def rhs(t, totals):
-        c = composition(totals, t)
-        return moieties.T @ model.source_term(c, temperature(t))[free]
+    def unpack(y: np.ndarray, t: float) -> tuple[np.ndarray, float]:
+        """The totals, and the temperature: the last state if adiabatic, else T(t)."""
+        return (y[:-1], y[-1]) if adiabatic else (y, temperature(t))
+
+    def rhs(t, y):
+        totals, T = unpack(y, t)
+        c = composition(totals, T, t)
+        if not adiabatic:
+            return moieties.T @ model.source_term(c, T)[free]
+        c_dot, T_dot = model.energy_balance_rates(c, T, heat_capacity(t), driven(t))
+        return np.append(moieties.T @ c_dot[free], T_dot)
 
     result = solve_ivp(
         rhs,
         t_span,
-        totals_0,
+        np.append(totals_0, T_val) if adiabatic else totals_0,
         method=method,
         t_eval=t_eval,
         rtol=rtol,
@@ -732,19 +762,20 @@ def _simulate_with_equilibria(
         dense_output=True,
     )
 
-    # Report concentrations, not the conserved totals the integrator advanced.
-    totals = result.y
+    # Report concentrations and temperatures, not the states the integrator advanced.
+    states = result.y
+    result["T"] = states[-1].copy() if adiabatic else _temperatures(T_val, result.t)
     result.y = np.zeros((model.n_species, result.t.size))
     for k, t in enumerate(result.t):
-        result.y[:, k] = composition(totals[:, k], t)
+        result.y[:, k] = composition(*unpack(states[:, k], t), t)
 
     if result.sol is not None:
-        sol_totals = result.sol
+        dense = result.sol
 
         def sol(t):
             if np.ndim(t) == 0:
-                return composition(sol_totals(t), t)
-            return np.column_stack([composition(sol_totals(tk), tk) for tk in t])
+                return composition(*unpack(dense(t), t), t)
+            return np.column_stack([composition(*unpack(dense(tk), tk), tk) for tk in t])
 
         result.sol = sol
 

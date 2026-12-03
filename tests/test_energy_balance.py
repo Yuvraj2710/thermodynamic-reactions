@@ -168,15 +168,6 @@ def test_temperature_programme_with_an_energy_balance_raises():
                     T=lambda t: 298.15 + t, solvent_composition={"water": 1.0})
 
 
-def test_equilibrium_reactions_with_an_energy_balance_raise():
-    model = rx.ReactionModel(
-        [rx.Component("A"), rx.Component("B"), solvent("water", WATER_M, WATER_RHO, WATER_CP)],
-        [rx.ThermodynamicReaction("A <-> B", mode="equil",
-                                  equilibrium_constant=rx.EquilibriumConstant(2.0))])
-    with pytest.raises(NotImplementedError, match="equilibrium-mode"):
-        rx.simulate(model, c0={"A": 1.0}, t_span=(0.0, 1.0), solvent_composition={"water": 1.0})
-
-
 def test_reaction_of_unknown_enthalpy_raises():
     model = rx.ReactionModel(
         [rx.Component("S"), rx.Component("P"), solvent("water", WATER_M, WATER_RHO, WATER_CP)],
