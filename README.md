@@ -98,8 +98,9 @@ composition follows `K(T(t))` with no lag at all.
 
 `method="ida"` integrates the same model as a DAE with SUNDIALS IDA: the equilibrium
 constraints become algebraic rows beside the conserved totals that the kinetic reactions
-move, and prescribed species enter as known functions of time. The trajectories match
-the default Radau path; the energy balance below runs on Radau only.
+move, and prescribed species enter as known functions of time. With the energy balance
+below, the temperature is one more differential variable. The trajectories match the
+default Radau path.
 
 ## Energy balance
 
@@ -260,7 +261,7 @@ reactions are added.
 
 ## Validation
 
-320 tests, including the reference cases:
+329 tests, including the reference cases:
 
 - `K = 4` with 1000 mol/m³ of A gives exactly 200/800
 - Davies `gamma(H+)` at `I = 150 mM`, 25 °C is 0.7600
@@ -283,7 +284,10 @@ reactions are added.
   Newton's law of cooling gives to about 1e-9, and an equilibrium lengthens the time
   constant by the heat capacity it adds
 - `method="ida"` reproduces the documented `c_A(3 s) = 200.4425` and holds every
-  equilibrium to 1e-10 along the trajectory, agreeing with Radau
+  equilibrium to 1e-10 along the trajectory, agreeing with Radau. With the energy
+  balance it reproduces the documented 302.327 K, and at tight tolerances it follows
+  Radau's temperatures to 1e-6 K or better, through equilibrium shifts, a pH programme
+  and heat exchange
 
 CI runs the suite and pyflakes on every pull request: on Linux for Python 3.10 to 3.15,
 and on macOS with SUNDIALS from Homebrew so that the IDA tests run too. The integration
