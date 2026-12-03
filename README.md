@@ -29,6 +29,13 @@ pytest
 
 Requires Python 3.10+, numpy and scipy.
 
+`simulate(method="ida")` also needs scikits.odes, which builds against an installed
+SUNDIALS (on macOS, `brew install sundials`):
+
+```sh
+SUNDIALS_INST=$(brew --prefix sundials) pip install -e ".[ida]"
+```
+
 The compiled reaction model in [`cpp/`](cpp/) builds into the open-source
 [CADET](https://github.com/cadet/cadet-core) column simulator; [`cpp/README.md`](cpp/README.md)
 has the steps. Its integration tests additionally need `h5py` and the built solver binary,
@@ -83,6 +90,11 @@ that lag is the physics, not a solver artefact.
 Kinetic and equilibrium reactions can share a model. `simulate` integrates the kinetic
 ones and holds every equilibrium reaction as a constraint at each time, so its
 composition follows `K(T(t))` with no lag at all.
+
+`method="ida"` integrates the same model as a DAE with SUNDIALS IDA: the equilibrium
+constraints become algebraic rows beside the conserved totals that the kinetic reactions
+move, and prescribed species enter as known functions of time. The trajectories match
+the default Radau path; the energy balance below runs on Radau only.
 
 ## Energy balance
 
@@ -192,7 +204,7 @@ details.
 | `activity` | ideal, extended Debye-Hückel, Davies, custom |
 | `rate_laws` | Michaelis-Menten, Hill, custom; `ModulatedRate` with `BellModulator` for pH-dependent enzyme activity |
 | `reactions` | `MassActionReaction`, `ThermodynamicReaction`, `EnzymaticReaction`, `CustomReaction`, `ReactionModel` with `residual` and its analytic `jacobian` |
-| `solver` | `solve_equilibrium`, `simulate` |
+| `solver` | `solve_equilibrium`, `simulate` with scipy's integrators or SUNDIALS IDA (`method="ida"`) |
 | `formulation` | `Solution`, turning a buffer recipe into initial and prescribed concentrations |
 | `common` | buffer systems with published thermodynamic data |
 | `analysis` | `speciation_fractions`, `solve_equilibrium_sweep` (proton activity held at 10^-pH), `buffer_capacity` per component |
@@ -212,7 +224,7 @@ reactions are added.
 
 ## Validation
 
-251 tests, including the reference cases:
+264 tests, including the reference cases:
 
 - `K = 4` with 1000 mol/m³ of A gives exactly 200/800
 - Davies `gamma(H+)` at `I = 150 mM`, 25 °C is 0.7600
@@ -225,6 +237,8 @@ reactions are added.
   about 1e-9, activity coupling included
 - the documented adiabatic run heats from 298.150 K to 302.327 K with c_B reaching
   873.74 mol/m³, and holds `ρCp·T + ΔH·c_B` constant to about 1e-15
+- `method="ida"` reproduces the documented `c_A(3 s) = 200.4425` and holds every
+  equilibrium to 1e-10 along the trajectory, agreeing with Radau
 
 The C++ model is checked separately against the solver's own machinery: bit-identical to
 its `MASS_ACTION_LAW` model in the ideal limit with `c_ref = 1`, analytic Jacobian matching

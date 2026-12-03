@@ -312,7 +312,10 @@ def simulate(
         prescribed: species held at fixed or time-varying concentrations
         n_points: number of output time points
         rtol, atol: tolerances for the ODE solver
-        method: integration method (default "Radau" for stiff systems)
+        method: integration method: "Radau" (default, for stiff systems) or any
+            other scipy solve_ivp method, or "ida" for SUNDIALS IDA through
+            scikits.odes, which holds the equilibrium constraints as algebraic
+            rows of a DAE and returns no dense output (.sol is None)
         solvent_composition: volume fraction of each solvent, by component or
             species name, as a number or a callable t -> fraction. Each solvent
             needs a molar mass, density and heat capacity. Turns on the energy
@@ -327,7 +330,9 @@ def simulate(
             point of the integration.
         ValueError: for an energy balance with a temperature programme, a reaction
             of unknown enthalpy, or a solvent without a heat capacity.
-        NotImplementedError: for an energy balance with equilibrium-mode reactions.
+        NotImplementedError: for an energy balance with equilibrium-mode reactions,
+            or with method="ida".
+        ImportError: for method="ida" without scikits.odes.
     """
     T_val = T if T is not None else model.default_T
     prescribed = prescribed or {}
@@ -343,6 +348,16 @@ def simulate(
             prescribed_indices[model.species_index[name]] = val
 
     t_eval = np.linspace(t_span[0], t_span[1], n_points)
+
+    if method.lower() == "ida":
+        if solvent_composition is not None:
+            raise NotImplementedError(
+                "method='ida' does not support the energy balance yet; use the "
+                "default Radau with solvent_composition."
+            )
+        result = _simulate_ida(model, c_init, prescribed_indices, T_val, t_eval, rtol, atol)
+        result["T"] = _temperatures(T_val, result.t)
+        return result
 
     if solvent_composition is not None:
         return _simulate_with_energy_balance(
@@ -385,6 +400,146 @@ def simulate(
     result["T"] = _temperatures(T_val, result.t)
 
     return result
+
+
+IDA_MAX_STEPS = 100000
+
+
+def _simulate_ida(
+    model: ReactionModel,
+    c_init: np.ndarray,
+    prescribed_indices: dict,
+    T_val: Union[float, Callable[[float], float]],
+    t_eval: np.ndarray,
+    rtol: float,
+    atol: float,
+):
+    """Integrates the model as a DAE with SUNDIALS IDA.
+
+    With equilibrium reactions the system is written in semi-explicit form.
+    The differential variables are the totals the equilibrium sub-system
+    conserves, driven by the kinetic reactions alone. The algebraic variables
+    are ln(c) of the free species, held by one row per conserved total and one
+    ln Q - ln K row per independent equilibrium reaction; working in ln(c)
+    keeps every concentration positive through IDA's Newton steps. Prescribed
+    species are known functions of time and not variables at all. Without
+    equilibrium reactions the model is an ODE in c and is integrated as one.
+
+    The composition is a function of the totals, so only the totals take part
+    in IDA's error test: holding ln(c) of a trace species to it would chase
+    changes of no consequence. IDA interpolates every variable to the output
+    times, but only the totals are accurate there, so each reported
+    composition is solved again from the interpolated totals, as the Radau
+    path does. A residual that is not finite is reported to IDA as a
+    recoverable error, so it retries with a smaller step instead of failing.
+    """
+    try:
+        from scikits.odes import dae
+    except ImportError as exc:
+        raise ImportError(
+            "method='ida' needs scikits.odes built against SUNDIALS: install SUNDIALS, "
+            "then pip install scikits-odes with SUNDIALS_INST pointing at it."
+        ) from exc
+    from scipy.optimize import OptimizeResult
+
+    n = model.n_species
+    free = [i for i in range(n) if i not in prescribed_indices]
+    eq_reactions = [j for j, _ in model.equilibrium_rows()]
+
+    def temperature(t: float) -> float:
+        return T_val(t) if callable(T_val) else T_val
+
+    def full(c_free: np.ndarray, t: float) -> np.ndarray:
+        c = np.zeros(n)
+        c[free] = c_free
+        for idx, val in prescribed_indices.items():
+            c[idx] = val(t) if callable(val) else val
+        return c
+
+    t0 = float(t_eval[0])
+    if not eq_reactions:
+        def residual(t, y, ydot, result):
+            c = full(y, t)
+            result[:] = ydot - model.source_term(c, temperature(t))[free]
+            return 0 if np.all(np.isfinite(result)) else 1
+
+        y0 = c_init[free].astype(float)
+        yp0 = model.source_term(full(y0, t0), temperature(t0))[free]
+        solver = dae("ida", residual, atol=atol, rtol=rtol, max_steps=IDA_MAX_STEPS,
+                     old_api=False)
+        solution = solver.solve(t_eval, y0, yp0)
+        values = solution.values
+        y = np.column_stack([full(row, t) for t, row in zip(values.t, values.y)]) \
+            if len(values.t) else np.zeros((n, 0))
+        return OptimizeResult(t=np.asarray(values.t), y=y, success=solution.flag >= 0,
+                              message=solution.message, sol=None)
+
+    S_eq = model.S[np.ix_(free, eq_reactions)]
+    moieties = _moiety_basis(S_eq)
+    n_totals = moieties.shape[1]
+    # As in the Radau path, a total of non-negative amounts is held at the
+    # trace level should the integrator overshoot it.
+    nonnegative = np.all(moieties >= 0.0, axis=0)
+    floor = TRACE * moieties.sum(axis=0)
+
+    # IDA needs a square system, so a reaction that is a combination of the
+    # others, as around a cycle, gets no row: its constraint follows from
+    # theirs. The start below is still solved against every one of them.
+    rows: list[int] = []
+    for k in range(len(eq_reactions)):
+        if np.linalg.matrix_rank(S_eq[:, rows + [k]]) > len(rows):
+            rows.append(k)
+    independent = [eq_reactions[k] for k in rows]
+
+    # A consistent start: the initial composition moved onto the equilibria.
+    start = np.maximum(c_init, TRACE)
+    start = full(start[free], t0)
+    totals_0 = moieties.T @ start[free]
+    start = _equilibrate(model, start, free, eq_reactions, moieties, totals_0,
+                         temperature(t0), INNER_MAX_ITER, INNER_TOL)
+    scale = np.maximum(np.abs(totals_0), np.abs(moieties).T @ start[free])
+    scale = np.where(scale > 0.0, scale, 1.0)
+
+    def residual(t, y, ydot, result):
+        totals, log_c = y[:n_totals], y[n_totals:]
+        c = full(np.exp(log_c), t)
+        T = temperature(t)
+        state = model.make_state(c, T)
+        aux = model.make_aux(state)
+
+        # Differential: the conserved totals move with the kinetic reactions only.
+        result[:n_totals] = ydot[:n_totals] - moieties.T @ model._kinetic_source(state, aux, T)[free]
+        # Algebraic: the composition carries those totals...
+        held = moieties.T @ c[free]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            log_rows = np.log(held) - np.log(np.maximum(totals, floor))
+        result[n_totals:2 * n_totals] = np.where(nonnegative, log_rows,
+                                                 (held - totals) / scale)
+        # ...and sits at every equilibrium.
+        result[2 * n_totals:] = [model.reactions[j].equilibrium_residual(state, aux, T)
+                                 for j in independent]
+        return 0 if np.all(np.isfinite(result)) else 1
+
+    y0 = np.concatenate([totals_0, np.log(start[free])])
+    yp0 = np.zeros_like(y0)
+    yp0[:n_totals] = moieties.T @ model.source_term(start, temperature(t0))[free]
+    algebraic = list(range(n_totals, n_totals + len(free)))
+    solver = dae("ida", residual, compute_initcond="yp0", algebraic_vars_idx=algebraic,
+                 exclude_algvar_from_error=True, atol=atol, rtol=rtol,
+                 max_steps=IDA_MAX_STEPS, old_api=False)
+    solution = solver.solve(t_eval, y0, yp0)
+    values = solution.values
+
+    def composition(row: np.ndarray, t: float) -> np.ndarray:
+        totals = np.where(nonnegative, np.maximum(row[:n_totals], floor), row[:n_totals])
+        guess = full(np.exp(row[n_totals:]), t)
+        return _equilibrate(model, guess, free, eq_reactions, moieties, totals,
+                            temperature(t), INNER_MAX_ITER, INNER_TOL)
+
+    y = np.column_stack([composition(row, t) for t, row in zip(values.t, values.y)]) \
+        if len(values.t) else np.zeros((n, 0))
+    return OptimizeResult(t=np.asarray(values.t), y=y, success=solution.flag >= 0,
+                          message=solution.message, sol=None)
 
 
 def _temperatures(T_val: Union[float, Callable[[float], float]], times: np.ndarray) -> np.ndarray:
