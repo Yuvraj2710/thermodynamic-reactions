@@ -128,13 +128,21 @@ Each reaction supplies its `reaction_enthalpy`: from `K(T)` for a thermodynamic
 reaction, from the temperature dependence of `kf/kr` for mass action, or as
 `enthalpy=` for a rate law. The heat capacity comes from the solvent volume fractions,
 which may be callables `x(t)`, so a solvent gradient changes it as it runs. Every
-`simulate` result reports its temperature in `result["T"]`. Equilibrium-mode
-reactions are not part of the energy balance yet.
+`simulate` result reports its temperature in `result["T"]`.
 
-`simulate` gives Radau, BDF and LSODA the analytic Jacobian of the coupled system in
-`[c, T]`. `ReactionModel` exposes the parts: `temperature_derivative` is the temperature
-column of the residual, which `jacobian` leaves out, and `energy_balance_residual` and
-`energy_balance_jacobian` are the coupled system and its Jacobian. The temperature
+Equilibrium-mode reactions take part too. Each one shifts as the kinetic reactions,
+the prescribed species and the temperature move its constraint, and the heat of that
+shift counts. A pH programme therefore warms or cools a buffer through its heat of
+protonation, and an equilibrium that warming pushes along takes up heat as it goes,
+which adds to the heat capacity. `ReactionModel.energy_balance_rates` gives `dc/dt` and
+`dT/dt` at any state on the equilibria. The start is equilibrated at `T` first, so `T`
+is the temperature once the equilibria have settled.
+
+For a model without equilibrium-mode reactions, `simulate` gives Radau, BDF and LSODA
+the analytic Jacobian of the coupled system in `[c, T]`. `ReactionModel` exposes the
+parts: `temperature_derivative` is the temperature column of the residual, which
+`jacobian` leaves out, and `energy_balance_residual` and `energy_balance_jacobian` are
+the coupled system and its Jacobian. The temperature
 derivatives are closed forms for Arrhenius and polynomial rate constants and for van't
 Hoff (with or without heat capacity) and polynomial equilibrium constants. They include
 the change in the activity coefficients when `epsilon_r` makes them temperature
@@ -217,7 +225,7 @@ details.
 | `ionic_strength` | ideal, background, fixed |
 | `activity` | ideal, extended Debye-Hückel, Davies, custom |
 | `rate_laws` | Michaelis-Menten, Hill, custom; `ModulatedRate` with `BellModulator` for pH-dependent enzyme activity |
-| `reactions` | `MassActionReaction`, `ThermodynamicReaction`, `EnzymaticReaction`, `CustomReaction`, `ReactionModel` with `residual`, its analytic `jacobian` and `temperature_derivative`, and `energy_balance_residual` / `energy_balance_jacobian` |
+| `reactions` | `MassActionReaction`, `ThermodynamicReaction`, `EnzymaticReaction`, `CustomReaction`, `ReactionModel` with `residual`, its analytic `jacobian` and `temperature_derivative`, `energy_balance_residual` / `energy_balance_jacobian`, and `energy_balance_rates` |
 | `solver` | `solve_equilibrium`, `simulate` with scipy's integrators or SUNDIALS IDA (`method="ida"`) |
 | `formulation` | `Solution`, turning a buffer recipe into initial and prescribed concentrations |
 | `common` | buffer systems with published thermodynamic data |
@@ -238,7 +246,7 @@ reactions are added.
 
 ## Validation
 
-303 tests, including the reference cases:
+312 tests, including the reference cases:
 
 - `K = 4` with 1000 mol/m³ of A gives exactly 200/800
 - Davies `gamma(H+)` at `I = 150 mM`, 25 °C is 0.7600
@@ -253,6 +261,10 @@ reactions are added.
   about 1e-9, including the drift of the activity coefficients through `epsilon_r(T)`
 - the documented adiabatic run heats from 298.150 K to 302.327 K with c_B reaching
   873.74 mol/m³, and holds `ρCp·T + ΔH·c_B` constant to about 1e-15
+- with equilibrium-mode reactions the batch holds `ρCp·T + Σ h_i c_i` constant to the
+  integration tolerance, a fast kinetic version of the same reaction converges onto it
+  as 1/kf, and an equilibrium that only takes up heat lowers the temperature rise by
+  the heat capacity it adds
 - `method="ida"` reproduces the documented `c_A(3 s) = 200.4425` and holds every
   equilibrium to 1e-10 along the trajectory, agreeing with Radau
 

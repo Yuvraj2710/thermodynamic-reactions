@@ -292,12 +292,15 @@ def test_simulate_uses_the_energy_balance_jacobian(monkeypatch):
     assert result.y[1, -1] == pytest.approx(873.74, abs=0.01)
 
 
-def test_energy_balance_methods_check_the_model_as_simulate_does():
+def test_energy_balance_residual_form_checks_the_model():
+    # The residual form covers kinetic reactions; energy_balance_rates covers the rest.
     c = np.array([700.0, 300.0, 1000.0 / 0.018])
     with_equilibrium = rx.ReactionModel([A, B, WATER], [rx.ThermodynamicReaction(
         "A <-> B", mode="equil", equilibrium_constant=rx.EquilibriumConstant(4.0))])
-    with pytest.raises(NotImplementedError, match="equilibrium-mode"):
+    with pytest.raises(NotImplementedError, match="energy_balance_rates"):
         with_equilibrium.energy_balance_jacobian(c, T_EVAL, RHO_CP)
+    with pytest.raises(NotImplementedError, match="energy_balance_rates"):
+        with_equilibrium.energy_balance_residual(c, None, T_EVAL, None, RHO_CP)
     unknown_enthalpy = rx.ReactionModel([A, B, WATER], [rx.EnzymaticReaction(
         "A -> B", rate=rx.MichaelisMenten(Vmax=1.0, Km=200.0, substrate="A"))])
     with pytest.raises(ValueError, match="enthalpy"):
