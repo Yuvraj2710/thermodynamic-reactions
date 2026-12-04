@@ -65,8 +65,8 @@ model = rx.ReactionModel(
     )],
 )
 
-rx.solve_equilibrium(model, c0={"A": 1000.0, "B": 0.0})
-# {'A': 200.0, 'B': 800.0}
+c = rx.solve_equilibrium(model, c0={"A": 1000.0, "B": 0.0})
+print(f"A = {c['A']:.1f}, B = {c['B']:.1f}")   # A = 200.0, B = 800.0
 ```
 
 `mode="equil"` turns the reaction into an algebraic constraint rather than a fast ODE,
@@ -129,7 +129,7 @@ model = rx.ReactionModel(
 
 result = rx.simulate(model, c0={"A": 1000.0}, t_span=(0.0, 5.0), T=298.15,
                      solvent_composition={"water": 1.0})
-result["T"][-1]   # 302.327 K
+print(f"{result['T'][-1]:.3f} K")   # 302.327 K
 ```
 
 Each reaction supplies its `reaction_enthalpy`: from `K(T)` for a thermodynamic
@@ -326,7 +326,7 @@ reactions are added.
 
 ## Validation
 
-361 tests, including the reference cases:
+362 tests, including the reference cases:
 
 - `K = 4` with 1000 mol/m³ of A gives exactly 200/800
 - Davies `gamma(H+)` at `I = 150 mM`, 25 °C is 0.7600
