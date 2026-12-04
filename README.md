@@ -1,6 +1,7 @@
 # Thermodynamic reactions for Chromatography
 
 [![CI](https://github.com/Yuvraj2710/thermodynamic-reactions/actions/workflows/ci.yml/badge.svg)](https://github.com/Yuvraj2710/thermodynamic-reactions/actions/workflows/ci.yml)
+[![codecov](https://codecov.io/gh/Yuvraj2710/thermodynamic-reactions/graph/badge.svg)](https://codecov.io/gh/Yuvraj2710/thermodynamic-reactions)
 
 Thermodynamically consistent reaction source terms for chromatography and reactor models,
 with a compiled C++ reaction model that runs them inside a column simulation.
@@ -361,10 +362,11 @@ reactions are added.
   ionic strength to 1e-4, and the insulated batch heats by `ΔH·c / ρCp` as it converts
 
 CI runs the suite and pyflakes on every pull request: on Linux for Python 3.10 to 3.15,
-and on macOS with SUNDIALS from Homebrew so that the IDA tests run too. The integration
-tests need the built solver, so they run locally only. Publishing a GitHub release builds
-the package, checks it and uploads it to PyPI, and every push to main rebuilds the API
-reference from the docstrings and publishes it.
+and on macOS with SUNDIALS from Homebrew so that the IDA tests run too. Every test job
+measures the branch coverage of the package and reports it to Codecov, which merges them.
+The integration tests need the built solver, so they run locally only. Publishing a
+GitHub release builds the package, checks it and uploads it to PyPI, and every push to
+main rebuilds the API reference from the docstrings and publishes it.
 
 The C++ model is checked separately against the solver's own machinery: bit-identical to
 its `MASS_ACTION_LAW` model in the ideal limit with `c_ref = 1`, analytic Jacobian matching
