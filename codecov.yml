@@ -1,0 +1,10 @@
+# Coverage of the reactions package, measured by every test job in CI and merged
+# here. The statuses report it on each pull request but never fail a check.
+coverage:
+  status:
+    project:
+      default:
+        informational: true
+    patch:
+      default:
+        informational: true
