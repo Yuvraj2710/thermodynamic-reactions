@@ -211,7 +211,14 @@ Where a construct has no equivalent in the solver — an irreversible reaction, 
 Michaelis-Menten rate law, a custom rate law or activity model — the export raises and
 names the solver's reaction model to use instead, or says to keep it in Python.
 
-## A column example
+## Examples
+
+Each script in [`examples/`](examples/) runs from the repository root, prints its numbers
+and, with matplotlib installed, saves the figure shown here next to itself. The tests run
+every one except the column example, which needs the built solver, and check the numbers
+each script's docstring quotes.
+
+### A column with a salt gradient
 
 [`examples/column_salt_gradient.py`](examples/column_salt_gradient.py) runs an acetate
 buffer through a column while the salt in the feed ramps to 500 mol/m³, with the proton
@@ -228,6 +235,57 @@ validity, not chemistry.
 Rapid equilibrium in a column needs `COLUMN_MODEL_1D` and an initial state already at
 equilibrium; [`cpp/README.md`](cpp/README.md#where-rapid-equilibrium-works) has the
 details.
+
+### A pH sweep through phosphate
+
+[`examples/phosphate_ph_sweep.py`](examples/phosphate_ph_sweep.py) sweeps 10 mM phosphate
+from pH 1 to 13.5 with `solve_equilibrium_sweep` and `buffer_capacity`, in ideal solution
+and in 150 mM salt:
+
+![Phosphate speciation and buffer capacity against pH, ideal and in 150 mM salt](examples/phosphate_ph_sweep.png)
+
+In salt the more highly charged form of each pair gains more from the ionic atmosphere,
+so every crossing moves to lower pH: by 0.12, 0.36 and 0.62 units, the `-(2k-1)·A·f(I)`
+that Davies gives for step k. The buffer capacity moves with them, so at physiological
+salt phosphate buffers best near pH 6.8 rather than 7.2.
+
+### An enzyme that acidifies its own buffer
+
+[`examples/enzyme_in_a_buffer.py`](examples/enzyme_in_a_buffer.py) hydrolyses 100 mM ethyl
+acetate with an esterase that is active only between pKa 6 and 9 (`ModulatedRate` with
+`BellModulator`), in 20 and 200 mM sodium phosphate made up at pH 7.5. The hydrolysis is
+kinetic and the five proton transfers are held at equilibrium in the same model:
+
+![pH, active enzyme and ester hydrolysed over four hours in 20 and 200 mM phosphate](examples/enzyme_in_a_buffer.png)
+
+The strong buffer takes up all the acetic acid at pH 6.5 and the ester is gone within the
+hour. The weak one runs out: the pH falls to 4.4, under 3 % of the enzyme stays active,
+and less than half of the ester has been hydrolysed after four hours.
+
+### A reaction that cannot keep up with its temperature programme
+
+[`examples/temperature_cycle.py`](examples/temperature_cycle.py) cycles an exothermic
+`A <-> B` between 280 and 340 K, once a day, once every two hours and once every 15
+minutes:
+
+![Fraction of B against temperature and against time for three cycle periods](examples/temperature_cycle.png)
+
+The relaxation time runs from about a second at 340 K to forty minutes at 280 K. The daily
+cycle follows the equilibrium all the way round; the faster ones keep up while hot and fall
+behind as they cool, and the 15-minute cycle freezes at 54 % B instead of returning to 84 %.
+
+### Scaling up an exothermic batch
+
+[`examples/reactor_scale_up.py`](examples/reactor_scale_up.py) runs one exothermic
+reaction with the energy balance on, in a 1 L, a 100 L and a 10 m³ vessel cooled through a
+jacket at 25 °C. At the same shape the jacket area per volume falls as `V^(-1/3)`, while
+the heat released per volume stays the same:
+
+![Batch temperature and conversion in three vessels and an insulated batch](examples/reactor_scale_up.png)
+
+The lab vessel stays within about 1 K of its jacket and converts 33 % in the first hour.
+The plant vessel runs away to 26.5 K above its jacket, most of the 35.9 K adiabatic rise,
+and converts 88 % in the same hour.
 
 ## What is in here
 
@@ -261,7 +319,7 @@ reactions are added.
 
 ## Validation
 
-329 tests, including the reference cases:
+356 tests, including the reference cases:
 
 - `K = 4` with 1000 mol/m³ of A gives exactly 200/800
 - Davies `gamma(H+)` at `I = 150 mM`, 25 °C is 0.7600
@@ -288,6 +346,9 @@ reactions are added.
   balance it reproduces the documented 302.327 K, and at tight tolerances it follows
   Radau's temperatures to 1e-6 K or better, through equilibrium shifts, a pH programme
   and heat exchange
+- every example in `examples/` except the column one runs and gives the numbers its
+  docstring quotes; phosphate's crossings in salt move by the Davies shift at their own
+  ionic strength to 1e-4, and the insulated batch heats by `ΔH·c / ρCp` as it converts
 
 CI runs the suite and pyflakes on every pull request: on Linux for Python 3.10 to 3.15,
 and on macOS with SUNDIALS from Homebrew so that the IDA tests run too. The integration
