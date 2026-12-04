@@ -254,12 +254,9 @@ class MassActionReaction(ReactionBase):
 class ThermodynamicReaction(ReactionBase):
     """Thermodynamically consistent reaction.
 
-    mode="kinetic":
-        φ = k_f(T) * ∏ a_i^e_fwd - k_r(T) * ∏ a_i^e_bwd
-        where k_r(T) = k_f(T) / K(T) and a_i = γ_i * c_i / c°
-
-    mode="equil":
-        Algebraic constraint: ln Q(a) = ln K(T)
+    - `mode="kinetic"`: φ = k_f(T) · ∏ a_i^e_fwd - k_r(T) · ∏ a_i^e_bwd, where
+      k_r(T) = k_f(T) / K(T) and a_i = γ_i · c_i / c°
+    - `mode="equil"`: an algebraic constraint, ln Q(a) = ln K(T)
     """
 
     def __init__(
@@ -414,10 +411,10 @@ class EnzymaticReaction(ReactionBase):
 class CustomReaction(ReactionBase):
     """A reaction driven by a user rate law, for kinetics that fit no built-in form.
 
-    mode="kinetic":
-        φ = rate(state, aux, species_index), the net rate the rate law returns
-    mode="equil":
-        Algebraic constraint: the composition is held where the rate vanishes
+    - `mode="kinetic"`: φ = rate(state, aux, species_index), the net rate the
+      rate law returns
+    - `mode="equil"`: an algebraic constraint that holds the composition where
+      the rate vanishes
 
     The rate law is any RateBase, typically CustomRate(fn). Unlike
     ThermodynamicReaction nothing enforces consistency with an equilibrium

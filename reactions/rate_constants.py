@@ -57,7 +57,7 @@ class RateConstantArrhenius(RateConstantBase):
 
 
 class RateConstantPolynomial(RateConstantBase):
-    """k(T) = exp(b0 + b1*T + b2*T² + ...), ascending power order."""
+    """k(T) = exp(b0 + b1·T + b2·T² + ...), ascending power order."""
 
     def __init__(self, coeffs: list | np.ndarray):
         self.coeffs = np.asarray(coeffs, dtype=float)

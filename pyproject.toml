@@ -46,7 +46,8 @@ ida = ["scikits-odes>=3.1"]
 
 [project.urls]
 Homepage = "https://github.com/Yuvraj2710/thermodynamic-reactions"
-Source = "https://github.com/Yuvraj2710/thermodynamic-reactions"
+Documentation = "https://yuvraj2710.github.io/thermodynamic-reactions/"
+Source ="https://github.com/Yuvraj2710/thermodynamic-reactions"
 Issues = "https://github.com/Yuvraj2710/thermodynamic-reactions/issues"
 Releases = "https://github.com/Yuvraj2710/thermodynamic-reactions/releases"
 

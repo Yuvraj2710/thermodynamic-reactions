@@ -63,16 +63,20 @@ class Component:
     (e.g. solvent volume fractions) and two separately declared components with
     the same name remain distinct entities.
 
-    Simple usage:
-        Component("H+", charge=+1)  -> auto-creates a single Solute
+    One species:
+        ```python
+        Component("H+", charge=+1)   # creates its single Solute itself
         Component("water", species=[Solvent("H2O", ...)])
+        ```
 
-    Multi-species:
+    Several species:
+        ```python
         Component("phosphate", species=[
             Solute("H3PO4", charge=0),
             Solute("H2PO4-", charge=-1),
             ...
         ])
+        ```
     """
 
     name: str
