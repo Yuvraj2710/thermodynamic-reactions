@@ -25,11 +25,17 @@ infinite-dilution value.
 ## Install
 
 ```sh
-pip install -e .
-pytest
+pip install thermodynamic-reactions
 ```
 
-Requires Python 3.10+, numpy and scipy.
+The package imports as `reactions`. It requires Python 3.10+, numpy and scipy;
+`pip install "thermodynamic-reactions[plots]"` adds matplotlib for the figure helpers. To
+work on it, install a clone in editable mode with the test dependencies:
+
+```sh
+pip install -e ".[dev]"
+pytest
+```
 
 `simulate(method="ida")` also needs scikits.odes, which builds against an installed
 SUNDIALS. Homebrew builds SUNDIALS with MPI, so on macOS the build needs Open MPI's
@@ -38,13 +44,14 @@ headers too:
 ```sh
 brew install sundials
 SUNDIALS_INST=$(brew --prefix sundials) CPATH=$(brew --prefix open-mpi)/include \
-    pip install -e ".[ida]"
+    pip install "thermodynamic-reactions[ida]"
 ```
 
-The compiled reaction model in [`cpp/`](cpp/) builds into the open-source
-[CADET](https://github.com/cadet/cadet-core) column simulator; [`cpp/README.md`](cpp/README.md)
-has the steps. Its integration tests additionally need `h5py` and the built solver binary,
-either on `PATH` or named by `SIMULATOR_CLI`; they skip themselves when it is not found.
+The compiled reaction model in [`cpp/`][cpp] is part of the repository, not of the
+package. It builds into the open-source [CADET](https://github.com/cadet/cadet-core) column
+simulator; [`cpp/README.md`][cpp-readme] has the steps. Its integration tests additionally
+need `h5py` and the built solver binary, either on `PATH` or named by `SIMULATOR_CLI`; they
+skip themselves when it is not found.
 
 ## Equilibrium speciation
 
@@ -191,7 +198,7 @@ temperature the way a real one does.
 ## Running it inside a column simulation
 
 `to_simulator_reaction` resolves the temperature dependence and emits the configuration
-group for the `THERMODYNAMIC_REACTION` model in [`cpp/`](cpp/):
+group for the `THERMODYNAMIC_REACTION` model in [`cpp/`][cpp]:
 
 ```python
 unit = config["model"]["unit_001"]
@@ -204,7 +211,7 @@ Component order in the solver's unit operation must match `model.species_names`.
 The transport solver has no energy balance, so temperature is a configuration value there
 rather than a state variable. All temperature dependence is therefore resolved on this side
 and handed over as plain numbers, which keeps one tested implementation of the
-thermodynamics instead of a second one in C++. See [`cpp/README.md`](cpp/README.md) for the
+thermodynamics instead of a second one in C++. See [`cpp/README.md`][cpp-readme] for the
 build steps, the full field reference and the Jacobian derivation.
 
 Where a construct has no equivalent in the solver — an irreversible reaction, a
@@ -213,18 +220,18 @@ names the solver's reaction model to use instead, or says to keep it in Python.
 
 ## Examples
 
-Each script in [`examples/`](examples/) runs from the repository root, prints its numbers
+Each script in [`examples/`][examples] runs from the repository root, prints its numbers
 and, with matplotlib installed, saves the figure shown here next to itself. The tests run
 every one except the column example, which needs the built solver, and check the numbers
 each script's docstring quotes.
 
 ### A column with a salt gradient
 
-[`examples/column_salt_gradient.py`](examples/column_salt_gradient.py) runs an acetate
+[`examples/column_salt_gradient.py`][column-script] runs an acetate
 buffer through a column while the salt in the feed ramps to 500 mol/m³, with the proton
 transfer held at rapid equilibrium throughout:
 
-![p[H] against ionic strength for Davies and ideal activities](examples/column_salt_gradient.png)
+![p[H] against ionic strength for Davies and ideal activities][column-figure]
 
 With Davies activities p[H] falls by about 0.10 as the ionic strength rises: the buffer
 keeps its acid/base ratio while the activity coefficients of the ions drop, so the free
@@ -233,16 +240,16 @@ effect at all. The upturn above 0.4 M is the Davies equation leaving its range o
 validity, not chemistry.
 
 Rapid equilibrium in a column needs `COLUMN_MODEL_1D` and an initial state already at
-equilibrium; [`cpp/README.md`](cpp/README.md#where-rapid-equilibrium-works) has the
+equilibrium; [`cpp/README.md`][cpp-rapid-equilibrium] has the
 details.
 
 ### A pH sweep through phosphate
 
-[`examples/phosphate_ph_sweep.py`](examples/phosphate_ph_sweep.py) sweeps 10 mM phosphate
+[`examples/phosphate_ph_sweep.py`][phosphate-script] sweeps 10 mM phosphate
 from pH 1 to 13.5 with `solve_equilibrium_sweep` and `buffer_capacity`, in ideal solution
 and in 150 mM salt:
 
-![Phosphate speciation and buffer capacity against pH, ideal and in 150 mM salt](examples/phosphate_ph_sweep.png)
+![Phosphate speciation and buffer capacity against pH, ideal and in 150 mM salt][phosphate-figure]
 
 In salt the more highly charged form of each pair gains more from the ionic atmosphere,
 so every crossing moves to lower pH: by 0.12, 0.36 and 0.62 units, the `-(2k-1)·A·f(I)`
@@ -251,12 +258,12 @@ salt phosphate buffers best near pH 6.8 rather than 7.2.
 
 ### An enzyme that acidifies its own buffer
 
-[`examples/enzyme_in_a_buffer.py`](examples/enzyme_in_a_buffer.py) hydrolyses 100 mM ethyl
+[`examples/enzyme_in_a_buffer.py`][enzyme-script] hydrolyses 100 mM ethyl
 acetate with an esterase that is active only between pKa 6 and 9 (`ModulatedRate` with
 `BellModulator`), in 20 and 200 mM sodium phosphate made up at pH 7.5. The hydrolysis is
 kinetic and the five proton transfers are held at equilibrium in the same model:
 
-![pH, active enzyme and ester hydrolysed over four hours in 20 and 200 mM phosphate](examples/enzyme_in_a_buffer.png)
+![pH, active enzyme and ester hydrolysed over four hours in 20 and 200 mM phosphate][enzyme-figure]
 
 The strong buffer takes up all the acetic acid at pH 6.5 and the ester is gone within the
 hour. The weak one runs out: the pH falls to 4.4, under 3 % of the enzyme stays active,
@@ -264,11 +271,11 @@ and less than half of the ester has been hydrolysed after four hours.
 
 ### A reaction that cannot keep up with its temperature programme
 
-[`examples/temperature_cycle.py`](examples/temperature_cycle.py) cycles an exothermic
+[`examples/temperature_cycle.py`][cycle-script] cycles an exothermic
 `A <-> B` between 280 and 340 K, once a day, once every two hours and once every 15
 minutes:
 
-![Fraction of B against temperature and against time for three cycle periods](examples/temperature_cycle.png)
+![Fraction of B against temperature and against time for three cycle periods][cycle-figure]
 
 The relaxation time runs from about a second at 340 K to forty minutes at 280 K. The daily
 cycle follows the equilibrium all the way round; the faster ones keep up while hot and fall
@@ -276,12 +283,12 @@ behind as they cool, and the 15-minute cycle freezes at 54 % B instead of return
 
 ### Scaling up an exothermic batch
 
-[`examples/reactor_scale_up.py`](examples/reactor_scale_up.py) runs one exothermic
+[`examples/reactor_scale_up.py`][scale-up-script] runs one exothermic
 reaction with the energy balance on, in a 1 L, a 100 L and a 10 m³ vessel cooled through a
 jacket at 25 °C. At the same shape the jacket area per volume falls as `V^(-1/3)`, while
 the heat released per volume stays the same:
 
-![Batch temperature and conversion in three vessels and an insulated batch](examples/reactor_scale_up.png)
+![Batch temperature and conversion in three vessels and an insulated batch][scale-up-figure]
 
 The lab vessel stays within about 1 K of its jacket and converts 33 % in the first hour.
 The plant vessel runs away to 26.5 K above its jacket, most of the 35.9 K adiabatic rise,
@@ -303,10 +310,10 @@ and converts 88 % in the same hour.
 | `formulation` | `Solution`, turning a buffer recipe into initial and prescribed concentrations |
 | `common` | buffer systems with published thermodynamic data |
 | `analysis` | `speciation_fractions`, `solve_equilibrium_sweep` (proton activity held at 10^-pH), `buffer_capacity` per component |
-| `plots` | `setup_figure` and a colour-blind-safe `COLORS` palette; needs matplotlib (`pip install -e ".[plots]"`) |
+| `plots` | `setup_figure` and a colour-blind-safe `COLORS` palette; needs matplotlib, from the `plots` extra |
 | `simulator` | `to_simulator_reaction` |
 
-The C++ reaction model and the patch that registers it live in [`cpp/`](cpp/).
+The C++ reaction model and the patch that registers it live in [`cpp/`][cpp].
 
 Concentrations are in mol/m³ throughout, matching the solver. Solutes use the Henry
 convention with `c_ref = 1000 mol/m³`; solvents use the Raoult convention with `c_ref` from
@@ -319,7 +326,7 @@ reactions are added.
 
 ## Validation
 
-356 tests, including the reference cases:
+361 tests, including the reference cases:
 
 - `K = 4` with 1000 mol/m³ of A gives exactly 200/800
 - Davies `gamma(H+)` at `I = 150 mM`, 25 °C is 0.7600
@@ -352,7 +359,8 @@ reactions are added.
 
 CI runs the suite and pyflakes on every pull request: on Linux for Python 3.10 to 3.15,
 and on macOS with SUNDIALS from Homebrew so that the IDA tests run too. The integration
-tests need the built solver, so they run locally only.
+tests need the built solver, so they run locally only. Publishing a GitHub release builds
+the package, checks it and uploads it to PyPI.
 
 The C++ model is checked separately against the solver's own machinery: bit-identical to
 its `MASS_ACTION_LAW` model in the ideal limit with `c_ref = 1`, analytic Jacobian matching
@@ -370,6 +378,24 @@ for checking a mechanism before putting it in a column.
 
 ## License
 
-GPL-3.0-or-later; see [LICENSE](LICENSE). The C++ reaction model in `cpp/` is built against
+GPL-3.0-or-later; see [LICENSE][license]. The C++ reaction model in `cpp/` is built against
 a GPL v3 solver and keeps that project's copyright header, as
-[`cpp/README.md`](cpp/README.md#license) explains.
+[`cpp/README.md`][cpp-license] explains.
+
+<!-- Absolute links, so that they also work on PyPI, which shows this file on its own. -->
+[cpp]: https://github.com/Yuvraj2710/thermodynamic-reactions/tree/main/cpp
+[cpp-readme]: https://github.com/Yuvraj2710/thermodynamic-reactions/blob/main/cpp/README.md
+[examples]: https://github.com/Yuvraj2710/thermodynamic-reactions/tree/main/examples
+[column-script]: https://github.com/Yuvraj2710/thermodynamic-reactions/blob/main/examples/column_salt_gradient.py
+[column-figure]: https://raw.githubusercontent.com/Yuvraj2710/thermodynamic-reactions/main/examples/column_salt_gradient.png
+[cpp-rapid-equilibrium]: https://github.com/Yuvraj2710/thermodynamic-reactions/blob/main/cpp/README.md#where-rapid-equilibrium-works
+[phosphate-script]: https://github.com/Yuvraj2710/thermodynamic-reactions/blob/main/examples/phosphate_ph_sweep.py
+[phosphate-figure]: https://raw.githubusercontent.com/Yuvraj2710/thermodynamic-reactions/main/examples/phosphate_ph_sweep.png
+[enzyme-script]: https://github.com/Yuvraj2710/thermodynamic-reactions/blob/main/examples/enzyme_in_a_buffer.py
+[enzyme-figure]: https://raw.githubusercontent.com/Yuvraj2710/thermodynamic-reactions/main/examples/enzyme_in_a_buffer.png
+[cycle-script]: https://github.com/Yuvraj2710/thermodynamic-reactions/blob/main/examples/temperature_cycle.py
+[cycle-figure]: https://raw.githubusercontent.com/Yuvraj2710/thermodynamic-reactions/main/examples/temperature_cycle.png
+[scale-up-script]: https://github.com/Yuvraj2710/thermodynamic-reactions/blob/main/examples/reactor_scale_up.py
+[scale-up-figure]: https://raw.githubusercontent.com/Yuvraj2710/thermodynamic-reactions/main/examples/reactor_scale_up.png
+[license]: https://github.com/Yuvraj2710/thermodynamic-reactions/blob/main/LICENSE
+[cpp-license]: https://github.com/Yuvraj2710/thermodynamic-reactions/blob/main/cpp/README.md#license
