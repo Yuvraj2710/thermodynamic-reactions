@@ -27,9 +27,11 @@ def parse_reaction(reaction_str: str, species_order: list[str] | None = None) ->
     """Parse a reaction string into stoichiometric coefficients and exponents.
 
     Supports formats:
+        ```
         "A + 2B <-> C + D"        reversible ('<=>' and '<==>' also accepted)
         "H3PO4 <-> H2PO4- + H+"
         "S -> P"                  one-way: no backward term
+        ```
 
     Returns stoichiometry (negative for reactants, positive for products),
     forward exponents (|ν| for reactants), and backward exponents (|ν| for
@@ -91,10 +93,10 @@ def build_stoichiometry_matrix(
     """Build the stoichiometric matrix S and exponent arrays for multiple reactions.
 
     Returns:
-        species_names: ordered list of species
-        S: (n_species, n_reactions) stoichiometric matrix
-        E_fwd: (n_species, n_reactions) forward exponent matrix
-        E_bwd: (n_species, n_reactions) backward exponent matrix
+        - species_names: ordered list of species
+        - S: (n_species, n_reactions) stoichiometric matrix
+        - E_fwd: (n_species, n_reactions) forward exponent matrix
+        - E_bwd: (n_species, n_reactions) backward exponent matrix
     """
     if species_order is None:
         seen: dict[str, None] = {}

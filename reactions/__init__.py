@@ -1,4 +1,33 @@
-"""Thermodynamically consistent reaction source terms for transport solvers."""
+"""Thermodynamically consistent reaction source terms for chromatography and reactor models.
+
+A reversible reaction is described by its equilibrium constant K(T) and its forward
+rate constant k_f(T). The backward constant k_r = k_f / K is always derived, so the
+kinetics cannot drift away from the equilibrium, and the rate law is written in
+activities a = γ c / c_ref.
+
+Install the package with `pip install thermodynamic-reactions` and import it as
+`reactions`:
+
+```python
+import reactions as rx
+
+model = rx.ReactionModel(
+    components=[rx.Component("A"), rx.Component("B")],
+    reactions=[rx.ThermodynamicReaction(
+        "A <-> B", mode="equil", equilibrium_constant=rx.EquilibriumConstant(4.0),
+    )],
+)
+c = rx.solve_equilibrium(model, c0={"A": 1000.0, "B": 0.0})
+print(f"A = {c['A']:.1f}, B = {c['B']:.1f}")   # A = 200.0, B = 800.0
+```
+
+Everything documented on this page imports from `reactions` itself. Buffer systems with
+published thermodynamic data are in `reactions.common`, and figure helpers in
+`reactions.plots`. Concentrations are in mol/m³ throughout.
+
+The [README](https://github.com/Yuvraj2710/thermodynamic-reactions#readme) explains the
+model and walks through worked examples.
+"""
 
 from .core import (
     AuxiliaryState,

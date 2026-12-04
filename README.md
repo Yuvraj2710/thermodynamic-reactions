@@ -22,6 +22,9 @@ a_i = gamma_i * c_i / c_ref,i
 which is what makes an apparent pKa shift with the salt gradient instead of staying at its
 infinite-dilution value.
 
+The [API reference][api-docs] documents every class and function, built from the
+docstrings.
+
 ## Install
 
 ```sh
@@ -326,7 +329,7 @@ reactions are added.
 
 ## Validation
 
-362 tests, including the reference cases:
+365 tests, including the reference cases:
 
 - `K = 4` with 1000 mol/m³ of A gives exactly 200/800
 - Davies `gamma(H+)` at `I = 150 mM`, 25 °C is 0.7600
@@ -360,7 +363,8 @@ reactions are added.
 CI runs the suite and pyflakes on every pull request: on Linux for Python 3.10 to 3.15,
 and on macOS with SUNDIALS from Homebrew so that the IDA tests run too. The integration
 tests need the built solver, so they run locally only. Publishing a GitHub release builds
-the package, checks it and uploads it to PyPI.
+the package, checks it and uploads it to PyPI, and every push to main rebuilds the API
+reference from the docstrings and publishes it.
 
 The C++ model is checked separately against the solver's own machinery: bit-identical to
 its `MASS_ACTION_LAW` model in the ideal limit with `c_ref = 1`, analytic Jacobian matching
@@ -383,6 +387,7 @@ a GPL v3 solver and keeps that project's copyright header, as
 [`cpp/README.md`][cpp-license] explains.
 
 <!-- Absolute links, so that they also work on PyPI, which shows this file on its own. -->
+[api-docs]: https://yuvraj2710.github.io/thermodynamic-reactions/
 [cpp]: https://github.com/Yuvraj2710/thermodynamic-reactions/tree/main/cpp
 [cpp-readme]: https://github.com/Yuvraj2710/thermodynamic-reactions/blob/main/cpp/README.md
 [examples]: https://github.com/Yuvraj2710/thermodynamic-reactions/tree/main/examples

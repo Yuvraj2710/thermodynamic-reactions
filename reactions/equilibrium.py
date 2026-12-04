@@ -148,9 +148,9 @@ class EquilibriumConstantTabulated(EquilibriumConstantBase):
 
 
 class EquilibriumConstantPolynomial(EquilibriumConstantBase):
-    """K(T) = exp(a0 + a1*T + a2*T² + ...), ascending power order.
+    """K(T) = exp(a0 + a1·T + a2·T² + ...), ascending power order.
 
-    Analytic derivative: ΔrH°(T) = R*T² * d(ln K)/dT = R*T² * Σ k*a_k*T^(k-1)
+    Analytic derivative: ΔrH°(T) = R·T² · d(ln K)/dT = R·T² · Σ k·a_k·T^(k-1)
     """
 
     def __init__(self, coeffs: list | np.ndarray):

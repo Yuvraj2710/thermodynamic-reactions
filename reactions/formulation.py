@@ -12,11 +12,15 @@ class Solution:
     c0 and prescribed dicts for the solver.
 
     Usage:
+        ```python
         sol = Solution(water, solutes={"HAc": 100.0, "Ac-": 0.0, "H+": 1e-4, "OH-": 1e-10})
         solve_equilibrium(model, c0=sol.c0, prescribed=sol.prescribed)
+        ```
 
     For mixed solvents:
+        ```python
         sol = Solution({water: 0.9, methanol: 0.1}, solutes={...})
+        ```
 
     Parameters:
         solvents: a single Component (pure solvent, volume fraction 1.0)
