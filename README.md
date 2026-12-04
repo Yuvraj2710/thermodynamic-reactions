@@ -1,4 +1,4 @@
-# reactions
+# Thermodynamic reactions for Chromatography
 
 [![CI](https://github.com/Yuvraj2710/thermodynamic-reactions/actions/workflows/ci.yml/badge.svg)](https://github.com/Yuvraj2710/thermodynamic-reactions/actions/workflows/ci.yml)
 
