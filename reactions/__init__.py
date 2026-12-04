@@ -54,7 +54,7 @@ from .analysis import (
 from .formulation import Solution
 from .simulator import to_simulator_reaction
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 __all__ = [
     # core

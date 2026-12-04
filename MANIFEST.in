@@ -1,0 +1,5 @@
+# The sdist carries everything the tests read, so the suite runs from it alone.
+include tests/__init__.py
+graft examples
+graft cpp
+global-exclude *.py[cod] *.h5 .DS_Store
