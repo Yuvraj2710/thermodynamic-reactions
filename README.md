@@ -81,8 +81,10 @@ avoids forcing the integrator through a stiff relaxation.
 the state a closed system relaxes to. A reaction with no such state, irreversible or
 saturating, raises instead of being skipped.
 
-The solve is Newton's method in ln(c). Each reaction's row of the Jacobian is its own
-exact gradient, so the Jacobian of a step costs one evaluation of the model however many
+The solve is Newton's method in ln(c). Each conserved total is held as the log of the
+ratio between its positive and negative sides, which stays of order one even for a
+proton balance of zero, as in a solution of a single acid, base or salt. Each reaction's
+row of the Jacobian is its own exact gradient, so the Jacobian of a step costs one evaluation of the model however many
 species there are. A reaction class or custom activity model that gives no derivative is
 differenced instead. The rows of all thermodynamic reactions, ν·ln a − ln K, and their
 gradients come from one matrix product each, with ln K worked out once per solve.
@@ -345,13 +347,15 @@ reactions are added.
 
 ## Validation
 
-377 tests, including the reference cases:
+393 tests, including the reference cases:
 
 - `K = 4` with 1000 mol/m³ of A gives exactly 200/800
 - Davies `gamma(H+)` at `I = 150 mM`, 25 °C is 0.7600
 - van't Hoff `K` falls from 7.80 at 298.15 K to 4.497 at 320 K
 - phosphate's apparent pKa values move from 2.148 / 7.198 / 12.35 to 1.910 / 6.721 /
   11.635 at `I = 150 mM`
+- the pH of a single acid, base or salt in water, from acetic acid and KH2PO4 to Tris
+  hydrochloride, matches the root of its charge balance to 1e-8
 - kinetic trajectories relax onto the independently solved equilibrium
 - conserved moieties from the null space match the expected mass balances
 - the analytic `ReactionModel.jacobian` matches finite differences of the residual to

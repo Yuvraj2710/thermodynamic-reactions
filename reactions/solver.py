@@ -57,8 +57,8 @@ def solve_equilibrium(
         prescribed: species held at fixed concentrations
         max_iter: maximum Newton iterations
         tol: tolerance on the largest residual component. Equilibrium rows are
-            ln Q - ln K and conservation rows are relative to their conserved
-            total, so both are dimensionless.
+            ln Q - ln K and a conservation row is the log of the ratio between
+            the two sides of its conserved total, so both are dimensionless.
 
     Returns:
         dict mapping species names to equilibrium concentrations [mol/m³]
@@ -206,15 +206,39 @@ def _equilibrate(
     moved = c[free] + shift
     c[free] = np.where(moved > 0.0, moved, 0.5 * c[free])
 
-    # A total of non-negative amounts is held as ln(total) - ln(target): the
-    # row is scale-free and nearly linear in ln(c), so a total that has to
-    # change by many decades does so in a few steps. Any other total can be
-    # zero or negative and is held relative to its size instead, which keeps
-    # every row dimensionless either way.
-    logarithmic = np.all(moieties >= 0.0, axis=0) & (targets > 0.0)
-    log_targets = np.log(np.where(logarithmic, targets, 1.0))
+    # A conserved total M·c = t is held as the balance of its two sides,
+    # ln(P + max(-t, 0)) - ln(N + max(t, 0)), where P and N add up the species
+    # with positive and with negative coefficients; a total of non-negative
+    # amounts reads ln(total) - ln(t). The row is scale-free and nearly linear in
+    # ln(c), so a total that has to change by many decades does so in a few
+    # steps. A proton balance has both signs and is zero in a solution of a
+    # single acid, base or salt, where every species in it starts at trace level:
+    # its difference divided by that starting size would grow a billion-fold as
+    # they reach real concentrations, while the balance stays of order one. Only
+    # a total with nothing on one side, a sum of non-negative amounts that is
+    # zero or negative, is held relative to its size instead.
+    n_conserved = moieties.shape[1]
+    sides = np.hstack([np.maximum(moieties, 0.0), np.maximum(-moieties, 0.0)])
+    offsets = np.concatenate([np.maximum(-targets, 0.0), np.maximum(targets, 0.0)])
+    present = sides.any(axis=0) | (offsets > 0.0)
+    balanced = present[:n_conserved] & present[n_conserved:]
+    linear = ~balanced
+    all_balanced = not linear.any()   # then every side sum is positive
     scale = np.maximum(np.abs(targets), np.abs(moieties).T @ c[free])
     scale = np.where(scale > 0.0, scale, 1.0)
+
+    def side_sums(c_free: np.ndarray) -> np.ndarray:
+        """P + max(-t, 0) for every total, then N + max(t, 0)."""
+        return sides.T @ c_free + offsets
+
+    def conservation_rows(c_free: np.ndarray) -> np.ndarray:
+        if all_balanced:
+            logs = np.log(side_sums(c_free))
+            return logs[:n_conserved] - logs[n_conserved:]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            logs = np.log(side_sums(c_free))
+            rows = logs[:n_conserved] - logs[n_conserved:]
+        return np.where(balanced, rows, (moieties.T @ c_free - targets) / scale)
 
     n_held = len(held)
     rate_rows = np.array([not model.reactions[j].logarithmic_residual for j in held],
@@ -243,15 +267,10 @@ def _equilibrate(
     pinned = list(activities)
     pinned_columns = [free.index(i) for i in pinned]
     ln_pinned = np.array([activities[i] for i in pinned])
-    n_conserved = moieties.shape[1]
 
     def residual(y: np.ndarray) -> np.ndarray:
         state, aux = evaluate(y)
-        totals = moieties.T @ np.exp(y)
-        with np.errstate(divide="ignore", invalid="ignore"):
-            log_rows = np.log(totals) - log_targets
-        conservation = np.where(logarithmic, log_rows, (totals - targets) / scale)
-        parts = [rows.residuals(state, aux), conservation]
+        parts = [rows.residuals(state, aux), conservation_rows(np.exp(y))]
         if pinned:
             parts.append(np.log(_activities(state.c, aux.gamma, aux.c_ref)[pinned]) - ln_pinned)
         return np.concatenate(parts)
@@ -310,11 +329,17 @@ def _equilibrate(
                 bumped[k] = np.log(c_free[k] + delta)
                 change = (equilibrium_rows(bumped)[differenced] - base) / delta
                 jac[differenced, k] = change * c_free[k]
-        # Conservation rows have an exact derivative in ln(c): M[k, n] * c_k
-        # divided by the total itself (log rows) or by its scale (linear rows).
-        denominator = np.where(logarithmic, moieties.T @ c_free, scale)
-        jac[n_held:n_held + n_conserved, :] = ((moieties * c_free[:, None]).T
-                                               / denominator[:, None])
+        # Conservation rows have an exact derivative in ln(c): c_k times its
+        # coefficient over the sum of its side, positive side minus negative,
+        # or M[k, n] * c_k over the scale of a total held relative to its size.
+        sums = side_sums(c_free)
+        if not all_balanced:
+            sums[sums == 0.0] = 1.0      # an empty side, of a row replaced below
+        weighted = (sides * c_free[:, None]).T / sums[:, None]
+        block = weighted[:n_conserved] - weighted[n_conserved:]
+        if not all_balanced:
+            block[linear] = (moieties[:, linear] * c_free[:, None]).T / scale[linear, None]
+        jac[n_held:n_held + n_conserved, :] = block
 
         step = np.linalg.lstsq(jac, -r, rcond=None)[0]
         largest = np.max(np.abs(step))
