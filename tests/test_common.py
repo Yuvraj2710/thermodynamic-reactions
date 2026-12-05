@@ -4,6 +4,7 @@ import pytest
 from reactions import common
 from reactions.activity import ActivityCoefficientDavies, ActivityCoefficientIdeal
 from reactions.core import Component, Solvent
+from reactions.equilibrium import R
 from reactions.formulation import Solution
 from reactions.ionic_strength import IonicStrengthFixed
 from reactions.reactions import ReactionModel
@@ -27,22 +28,50 @@ def test_tris_forms_and_charges():
     assert common.tris.charges == [+1, 0]
 
 
-# ── documented pKa values ─────────────────────────────────────
+# ── published ionization data ─────────────────────────────────
 
-@pytest.mark.parametrize("factory,expected_pkas", [
-    (common.acetic_acid_equilibria, [4.756]),
-    (common.phosphate_equilibria, [2.148, 7.198, 12.35]),
-    (common.citric_acid_equilibria, [3.128, 4.761, 6.396]),
-    (common.tris_equilibria, [8.072]),
-    (common.hepes_equilibria, [7.55]),
-    (common.mops_equilibria, [7.20]),
-])
-def test_published_pka_values(factory, expected_pkas):
+# Goldberg, Kishore & Lennen, J. Phys. Chem. Ref. Data 31, 231 (2002), Section 8:
+# pK, ΔrH° [kJ/mol] and ΔrCp° [J/(K mol)] of each ionization at 298.15 K.
+GOLDBERG = [
+    (common.acetic_acid_equilibria, [(4.756, -0.41, -142.0)]),
+    (common.phosphate_equilibria, [(2.148, -8.0, -141.0), (7.198, 3.6, -230.0),
+                                   (12.35, 16.0, -242.0)]),
+    (common.citric_acid_equilibria, [(3.128, 4.07, -131.0), (4.761, 2.23, -178.0),
+                                     (6.396, -3.38, -254.0)]),
+    (common.tris_equilibria, [(8.072, 47.45, -59.0)]),
+    (common.hepes_equilibria, [(7.564, 20.4, 47.0)]),
+    (common.mops_equilibria, [(7.184, 21.1, 25.0)]),
+]
+
+
+@pytest.mark.parametrize("factory,published", GOLDBERG)
+def test_published_ionization_data_at_25_c(factory, published):
     reactions = factory()
-    assert len(reactions) == len(expected_pkas)
-    for rxn, pka in zip(reactions, expected_pkas):
-        K = rxn._K.K(298.15)
-        assert -np.log10(K) == pytest.approx(pka, abs=1e-6)
+    assert len(reactions) == len(published)
+    for rxn, (pk, dH, dCp) in zip(reactions, published):
+        assert -np.log10(rxn._K.K(298.15)) == pytest.approx(pk, abs=1e-6)
+        assert rxn.reaction_enthalpy(298.15) == pytest.approx(1e3 * dH)
+        assert rxn.reaction_heat_capacity(298.15) == pytest.approx(dCp)
+
+
+@pytest.mark.parametrize("T", [273.15, 310.15, 323.15])
+@pytest.mark.parametrize("factory,published", GOLDBERG)
+def test_pk_away_from_25_c_follows_equation_12_of_the_source(factory, published, T):
+    # R ln K = -ΔG°/Tr + ΔH°(1/Tr - 1/T) + ΔCp°(Tr/T - 1 + ln(T/Tr)), with ΔG° = R Tr ln(10) pK
+    Tr = 298.15
+    for rxn, (pk, dH, dCp) in zip(factory(), published):
+        ln_K = (-R * np.log(10.0) * pk + 1e3 * dH * (1.0 / Tr - 1.0 / T)
+                + dCp * (Tr / T - 1.0 + np.log(T / Tr))) / R
+        assert np.log(rxn._K.K(T)) == pytest.approx(ln_K, rel=1e-10)
+
+
+def test_phosphate_pka2_is_lowest_where_its_enthalpy_changes_sign():
+    # ΔH° = 3.6 kJ/mol - 230 J/(K mol) (T - 298.15 K) is zero at 313.8 K, about 41 °C:
+    # the second pKa falls with temperature up to there and rises beyond.
+    step = common.phosphate_equilibria()[1]
+    T = np.linspace(273.15, 353.15, 801)
+    pk = -np.log10([step._K.K(t) for t in T])
+    assert T[np.argmin(pk)] == pytest.approx(298.15 + 3.6e3 / 230.0, abs=0.1)
 
 
 def test_autoionization_pkw_and_enthalpy():

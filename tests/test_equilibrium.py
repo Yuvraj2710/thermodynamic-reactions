@@ -8,6 +8,7 @@ from reactions.equilibrium import (
     EquilibriumConstantTabulated,
     EquilibriumConstantVantHoff,
     EquilibriumConstantVantHoffCp,
+    R,
     pKa,
 )
 
@@ -91,6 +92,27 @@ def test_pka_with_enthalpy_shifts_with_temperature():
     K = pKa(14.00, dH=55800.0)
     # endothermic autoionization: Kw rises with temperature
     assert K.K(323.15) > K.K(298.15)
+
+
+@pytest.mark.parametrize("T_ref", [298.15, 310.15])
+def test_pka_with_heat_capacity_holds_all_three_at_the_reference(T_ref):
+    K = pKa(7.198, dH=3.6e3, T_ref=T_ref, dCp=-230.0)
+    assert isinstance(K, EquilibriumConstantVantHoffCp)
+    assert K.K(T_ref) == pytest.approx(10.0**-7.198, rel=1e-9)
+    assert K.reaction_enthalpy(T_ref) == pytest.approx(3.6e3)
+    assert K.reaction_heat_capacity(T_ref) == pytest.approx(-230.0)
+
+
+def test_pka_heat_capacity_changes_the_enthalpy_with_temperature():
+    # ΔH(T) = ΔH + ΔCp (T - T_ref): 25 K above the reference, 3.6 - 5.75 kJ/mol
+    K = pKa(7.198, dH=3.6e3, dCp=-230.0)
+    assert K.reaction_enthalpy(323.15) == pytest.approx(-2.15e3)
+    assert K.reaction_enthalpy(323.15) == pytest.approx(R * 323.15**2 * K.dlnK_dT(323.15))
+
+
+def test_pka_heat_capacity_needs_an_enthalpy():
+    with pytest.raises(ValueError, match="dCp needs dH"):
+        pKa(7.0, dCp=-100.0)
 
 
 def test_tris_pka_temperature_slope():

@@ -1,4 +1,13 @@
-"""Pre-built components and equilibria for common buffers."""
+"""Pre-built components and equilibria for common buffers.
+
+Each buffer ionization takes its pKa, reaction enthalpy ΔrH° and reaction heat
+capacity ΔrCp° at 298.15 K from Goldberg, Kishore and Lennen, "Thermodynamic
+quantities for the ionization reactions of buffers", J. Phys. Chem. Ref. Data 31,
+231 (2002), Section 8. Together they give K near ambient temperature, with the
+enthalpy changing as ΔrH° + ΔrCp°·(T - 298.15 K), as in the paper's Eq. (12).
+The paper's constants are on the molality scale; read here on the concentration
+scale (mol/L), a pKa moves by 0.001 at 25 °C and by 0.005 at 50 °C.
+"""
 
 from .core import Component, Solute, Solvent
 from .equilibrium import pKa
@@ -68,91 +77,53 @@ def autoionization() -> ThermodynamicReaction:
     )
 
 
+def _ionization(equation: str, pk: float, dH: float, dCp: float) -> ThermodynamicReaction:
+    """An ionization in equilibrium mode from its pKa, ΔrH° [J/mol] and ΔrCp° [J/(mol·K)]."""
+    return ThermodynamicReaction(equation, mode="equil",
+                                 equilibrium_constant=pKa(pk, dH=dH, dCp=dCp))
+
+
 def acetic_acid_equilibria() -> list[ThermodynamicReaction]:
-    """HAc <-> Ac- + H+, pKa = 4.756"""
-    return [
-        ThermodynamicReaction(
-            "HAc <-> Ac- + H+",
-            mode="equil",
-            equilibrium_constant=pKa(4.756),
-        ),
-    ]
+    """HAc <-> Ac- + H+: pKa 4.756, ΔH° -0.41 kJ/mol, ΔCp° -142 J/(mol·K)"""
+    return [_ionization("HAc <-> Ac- + H+", 4.756, dH=-0.41e3, dCp=-142.0)]
 
 
 def phosphate_equilibria() -> list[ThermodynamicReaction]:
     """Three-step phosphoric acid dissociation.
-    pKa1 = 2.148, pKa2 = 7.198, pKa3 = 12.35
+
+    pKa 2.148 / 7.198 / 12.35, ΔH° -8.0 / +3.6 / +16.0 kJ/mol and
+    ΔCp° -141 / -230 / -242 J/(mol·K).
     """
     return [
-        ThermodynamicReaction(
-            "H3PO4 <-> H2PO4- + H+",
-            mode="equil",
-            equilibrium_constant=pKa(2.148),
-        ),
-        ThermodynamicReaction(
-            "H2PO4- <-> HPO4-2 + H+",
-            mode="equil",
-            equilibrium_constant=pKa(7.198),
-        ),
-        ThermodynamicReaction(
-            "HPO4-2 <-> PO4-3 + H+",
-            mode="equil",
-            equilibrium_constant=pKa(12.35),
-        ),
+        _ionization("H3PO4 <-> H2PO4- + H+", 2.148, dH=-8.0e3, dCp=-141.0),
+        _ionization("H2PO4- <-> HPO4-2 + H+", 7.198, dH=3.6e3, dCp=-230.0),
+        _ionization("HPO4-2 <-> PO4-3 + H+", 12.35, dH=16.0e3, dCp=-242.0),
     ]
 
 
 def citric_acid_equilibria() -> list[ThermodynamicReaction]:
     """Three-step citric acid dissociation.
-    pKa1 = 3.128, pKa2 = 4.761, pKa3 = 6.396
+
+    pKa 3.128 / 4.761 / 6.396, ΔH° +4.07 / +2.23 / -3.38 kJ/mol and
+    ΔCp° -131 / -178 / -254 J/(mol·K).
     """
     return [
-        ThermodynamicReaction(
-            "H3Cit <-> H2Cit- + H+",
-            mode="equil",
-            equilibrium_constant=pKa(3.128),
-        ),
-        ThermodynamicReaction(
-            "H2Cit- <-> HCit-2 + H+",
-            mode="equil",
-            equilibrium_constant=pKa(4.761),
-        ),
-        ThermodynamicReaction(
-            "HCit-2 <-> Cit-3 + H+",
-            mode="equil",
-            equilibrium_constant=pKa(6.396),
-        ),
+        _ionization("H3Cit <-> H2Cit- + H+", 3.128, dH=4.07e3, dCp=-131.0),
+        _ionization("H2Cit- <-> HCit-2 + H+", 4.761, dH=2.23e3, dCp=-178.0),
+        _ionization("HCit-2 <-> Cit-3 + H+", 6.396, dH=-3.38e3, dCp=-254.0),
     ]
 
 
 def tris_equilibria() -> list[ThermodynamicReaction]:
-    """TrisH+ <-> Tris + H+, pKa = 8.072, ΔH° = +47.45 kJ/mol"""
-    return [
-        ThermodynamicReaction(
-            "TrisH+ <-> Tris + H+",
-            mode="equil",
-            equilibrium_constant=pKa(8.072, dH=47450.0),
-        ),
-    ]
+    """TrisH+ <-> Tris + H+: pKa 8.072, ΔH° +47.45 kJ/mol, ΔCp° -59 J/(mol·K)"""
+    return [_ionization("TrisH+ <-> Tris + H+", 8.072, dH=47.45e3, dCp=-59.0)]
 
 
 def hepes_equilibria() -> list[ThermodynamicReaction]:
-    """HEPESH <-> HEPES- + H+, pKa = 7.55"""
-    return [
-        ThermodynamicReaction(
-            "HEPESH <-> HEPES- + H+",
-            mode="equil",
-            equilibrium_constant=pKa(7.55),
-        ),
-    ]
+    """HEPESH <-> HEPES- + H+: pKa 7.564, ΔH° +20.4 kJ/mol, ΔCp° +47 J/(mol·K)"""
+    return [_ionization("HEPESH <-> HEPES- + H+", 7.564, dH=20.4e3, dCp=47.0)]
 
 
 def mops_equilibria() -> list[ThermodynamicReaction]:
-    """MOPSH <-> MOPS- + H+, pKa = 7.20"""
-    return [
-        ThermodynamicReaction(
-            "MOPSH <-> MOPS- + H+",
-            mode="equil",
-            equilibrium_constant=pKa(7.20),
-        ),
-    ]
+    """MOPSH <-> MOPS- + H+: pKa 7.184, ΔH° +21.1 kJ/mol, ΔCp° +25 J/(mol·K)"""
+    return [_ionization("MOPSH <-> MOPS- + H+", 7.184, dH=21.1e3, dCp=25.0)]

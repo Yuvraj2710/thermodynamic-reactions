@@ -207,7 +207,7 @@ SINGLE_SOLUTES = {
     "KH2 citrate": ("citric_acid", {"H2Cit-": 50.0, "K+": 50.0}, [3.128, 4.761, 6.396], 0, 0.05),
     "Tris base": ("tris", {"Tris": 50.0}, [8.072], +1, 0.0),
     "Tris hydrochloride": ("tris", {"TrisH+": 50.0, "Cl-": 50.0}, [8.072], +1, -0.05),
-    "HEPES": ("hepes", {"HEPESH": 50.0}, [7.55], 0, 0.0),
+    "HEPES": ("hepes", {"HEPESH": 50.0}, [7.564], 0, 0.0),
 }
 
 
