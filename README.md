@@ -122,6 +122,12 @@ move, and prescribed species enter as known functions of time. With the energy b
 below, the temperature is one more differential variable. The trajectories match the
 default Radau path.
 
+The model evaluates the fluxes of mass-action and kinetic thermodynamic reactions
+together once three or more share a kind, from array operations over their stacked
+exponents, and their gradients the same way. A large network then costs a few array
+operations per evaluation rather than a loop over every reaction and species. Rate laws
+and custom reactions are evaluated one at a time.
+
 ## Energy balance
 
 Instead of prescribing the temperature, let the reactions set it. Passing
@@ -339,7 +345,7 @@ reactions are added.
 
 ## Validation
 
-375 tests, including the reference cases:
+377 tests, including the reference cases:
 
 - `K = 4` with 1000 mol/m³ of A gives exactly 200/800
 - Davies `gamma(H+)` at `I = 150 mM`, 25 °C is 0.7600

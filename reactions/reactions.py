@@ -24,6 +24,11 @@ from .stoichiometry import parse_reaction
 # below it, leaving the equilibrium solver blind to those species.
 _LOG_FLOOR = np.finfo(float).tiny
 
+# Kinetic reactions of one kind are evaluated together from this many on.
+# Together they cost a fixed dozen array operations, which one or two reactions
+# undercut when evaluated one at a time.
+_BATCH_FROM = 3
+
 
 class ReactionBase(ABC):
     """Base class for all reaction types."""
@@ -530,6 +535,7 @@ class ReactionModel:
         for rxn in self.reactions:
             rxn.bind_species(self.species_names)
         self._build_stoichiometry_matrix()
+        self._kinetic = _KineticFluxes(self)
 
     def __repr__(self) -> str:
         def count(n: int, noun: str) -> str:
@@ -654,8 +660,7 @@ class ReactionModel:
         aux = self.make_aux(state)
         dlngamma_dc = self._dlngamma_dc(state, aux)
 
-        kinetic = self._kinetic_reactions()
-        jac = -self.S[:, kinetic] @ self._flux_gradients(state, aux, T, dlngamma_dc, kinetic)
+        jac = -self._kinetic.S @ self._flux_gradients(state, aux, T, dlngamma_dc)
 
         rows = self.equilibrium_rows()
         gradients = self._equilibrium_gradients(state, aux, T, dlngamma_dc, [j for j, _ in rows])
@@ -768,7 +773,7 @@ class ReactionModel:
         c = np.asarray(c, dtype=float)
         state = State(c=c, T=T, species_names=list(self.species_names))
         aux = self.make_aux(state)
-        flux = np.array([self.reactions[j].flux(state, aux, T) for j in kinetic])
+        flux = self._kinetic.fluxes(state, aux, T)
         enthalpy = np.array([self.reactions[j].reaction_enthalpy(T) for j in kinetic])
 
         res = np.empty(self.n_species + 1)
@@ -807,10 +812,10 @@ class ReactionModel:
         c = np.asarray(c, dtype=float)
         state = State(c=c, T=T, species_names=list(self.species_names))
         aux = self.make_aux(state)
-        gradients = self._flux_gradients(state, aux, T, self._dlngamma_dc(state, aux), kinetic)
+        gradients = self._flux_gradients(state, aux, T, self._dlngamma_dc(state, aux))
         dflux_dT = self._flux_temperature_derivatives(
             state, aux, T, self._dlngamma_dT(state, aux), kinetic)
-        flux = np.array([self.reactions[j].flux(state, aux, T) for j in kinetic])
+        flux = self._kinetic.fluxes(state, aux, T)
         enthalpy = np.array([self.reactions[j].reaction_enthalpy(T) for j in kinetic])
         delta_cp = np.array([self.reactions[j].reaction_heat_capacity(T) for j in kinetic])
 
@@ -875,7 +880,7 @@ class ReactionModel:
         c = np.asarray(c, dtype=float)
         state = State(c=c, T=T, species_names=list(self.species_names))
         aux = self.make_aux(state)
-        flux = np.array([self.reactions[j].flux(state, aux, T) for j in kinetic])
+        flux = self._kinetic.fluxes(state, aux, T)
         enthalpy = np.array([self.reactions[j].reaction_enthalpy(T) for j in kinetic])
 
         c_dot = self.S[:, kinetic] @ flux
@@ -911,7 +916,7 @@ class ReactionModel:
         return c_dot + S_eq @ solution[:m], float(solution[m])
 
     def _kinetic_reactions(self) -> list[int]:
-        return [j for j, rxn in enumerate(self.reactions) if rxn.mode == "kinetic"]
+        return list(self._kinetic.reactions)
 
     def _independent_equilibria(self, prescribed=()) -> list[int]:
         """The equilibrium reactions that are not combinations of earlier ones.
@@ -982,16 +987,13 @@ class ReactionModel:
         return values
 
     def _flux_gradients(self, state: State, aux: AuxiliaryState, T: float,
-                        dlngamma_dc: np.ndarray, reactions: list[int]) -> np.ndarray:
-        """dφ_j/dc for each listed reaction, one row per reaction."""
-        rows = []
-        for j in reactions:
-            rxn = self.reactions[j]
-            grad = rxn.flux_gradient(state, aux, T, dlngamma_dc)
-            if grad is None:
-                grad = self._difference(lambda s, a, r=rxn: r.flux(s, a, T), state.c, T)
-            rows.append(grad)
-        return np.reshape(rows, (len(reactions), self.n_species))
+                        dlngamma_dc: np.ndarray) -> np.ndarray:
+        """dφ_j/dc for each kinetic reaction, one row per reaction, in order."""
+        gradients, exact = self._kinetic.gradients(state, aux, T, dlngamma_dc)
+        for row in np.flatnonzero(~exact):
+            rxn = self.reactions[self._kinetic.reactions[row]]
+            gradients[row] = self._difference(lambda s, a, r=rxn: r.flux(s, a, T), state.c, T)
+        return gradients
 
     def _flux_temperature_derivatives(self, state: State, aux: AuxiliaryState, T: float,
                                       dlngamma_dT: np.ndarray, reactions: list[int]) -> np.ndarray:
@@ -1044,11 +1046,7 @@ class ReactionModel:
         return rows
 
     def _kinetic_source(self, state: State, aux: AuxiliaryState, T: float) -> np.ndarray:
-        f_react = np.zeros(self.n_species)
-        for j, rxn in enumerate(self.reactions):
-            if rxn.mode == "kinetic":
-                f_react += self.S[:, j] * rxn.flux(state, aux, T)
-        return f_react
+        return self._kinetic.S @ self._kinetic.fluxes(state, aux, T)
 
     def source_term(self, c: np.ndarray, T: float) -> np.ndarray:
         """Compute kinetic source term f_react(c, T) = S · φ(c, T)."""
@@ -1146,6 +1144,155 @@ class _EquilibriumRows:
                 grads[row] = grad
                 exact[row] = True
         return grads, exact
+
+
+def _power_law(rxn: ReactionBase, kind: type) -> bool:
+    """A kinetic reaction of the given kind whose flux and gradient are the kind's own."""
+    cls = type(rxn)
+    return (isinstance(rxn, kind) and rxn.mode == "kinetic"
+            and cls.flux is kind.flux and cls.flux_gradient is kind.flux_gradient)
+
+
+class _KineticFluxes:
+    """The fluxes of a model's kinetic reactions, and their gradients, in model order.
+
+    Mass-action and thermodynamic reactions run at k_f ∏ x^e_fwd - k_r ∏ x^e_bwd,
+    with x the concentrations or the activities, so all the reactions of one kind
+    are evaluated together over their stacked exponents. Each flux comes out as
+    the reaction's own flux gives it, and each gradient as its flux_gradient. Any
+    other reaction, a subclass that redefines either method, or a kind with fewer
+    than _BATCH_FROM reactions is asked for its own.
+    """
+
+    def __init__(self, model: ReactionModel):
+        self.reactions = [j for j, rxn in enumerate(model.reactions) if rxn.mode == "kinetic"]
+        self.S = model.S[:, self.reactions]
+        chosen = [model.reactions[j] for j in self.reactions]
+        self.batches = []
+        for kind in (ThermodynamicReaction, MassActionReaction):
+            rows = [row for row, rxn in enumerate(chosen) if _power_law(rxn, kind)]
+            if len(rows) >= _BATCH_FROM:
+                self.batches.append(_PowerLawBatch(rows, [chosen[row] for row in rows]))
+        batched = {row for batch in self.batches for row in batch.rows}
+        self.others = [(row, rxn) for row, rxn in enumerate(chosen) if row not in batched]
+
+    def fluxes(self, state: State, aux: AuxiliaryState, T: float) -> np.ndarray:
+        """flux of every kinetic reaction, in order."""
+        values = np.empty(len(self.reactions))
+        for batch in self.batches:
+            values[batch.rows] = batch.fluxes(state, aux, T)
+        for row, rxn in self.others:
+            values[row] = rxn.flux(state, aux, T)
+        return values
+
+    def gradients(self, state: State, aux: AuxiliaryState, T: float,
+                  dlngamma_dc: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """flux_gradient of every kinetic reaction, one row each, and which rows
+        have one: a reaction that gives none is False there, its row zero."""
+        grads = np.zeros((len(self.reactions), state.c.size))
+        exact = np.ones(len(self.reactions), dtype=bool)
+        for batch in self.batches:
+            grads[batch.rows] = batch.gradients(state, aux, T, dlngamma_dc)
+        for row, rxn in self.others:
+            grad = rxn.flux_gradient(state, aux, T, dlngamma_dc)
+            if grad is None:
+                exact[row] = False
+            else:
+                grads[row] = grad
+        return grads, exact
+
+
+class _PowerLawBatch:
+    """Kinetic reactions of one kind, mass action or thermodynamic, evaluated together.
+
+    The rate constants are worked out at every call, since the temperature moves
+    and their parameters may be changed between calls.
+    """
+
+    def __init__(self, rows: list[int], reactions: list[ReactionBase]):
+        self.rows = rows
+        self.reactions = reactions
+        self.size = len(reactions)
+        self.in_activities = isinstance(reactions[0], ThermodynamicReaction)
+        self.products = _PowerProducts(np.vstack([[rxn.exponents_fwd for rxn in reactions],
+                                                  [rxn.exponents_bwd for rxn in reactions]]))
+
+    def _rate_constants(self, T: float) -> tuple[np.ndarray, np.ndarray]:
+        """k_f and k_r of each reaction, worked out as its own flux does."""
+        kf = np.array([rxn._kf.kf(T) for rxn in self.reactions])
+        if self.in_activities:
+            return kf, kf / np.array([rxn._K.K(T) for rxn in self.reactions])
+        return kf, np.array([rxn._kr.kf(T) for rxn in self.reactions])
+
+    def _base(self, state: State, aux: AuxiliaryState) -> np.ndarray:
+        if self.in_activities:
+            return _activities(state.c, aux.gamma, aux.c_ref)
+        return state.c
+
+    def fluxes(self, state: State, aux: AuxiliaryState, T: float) -> np.ndarray:
+        kf, kr = self._rate_constants(T)
+        products = self.products(self._base(state, aux))
+        return kf * products[:self.size] - kr * products[self.size:]
+
+    def gradients(self, state: State, aux: AuxiliaryState, T: float,
+                  dlngamma_dc: np.ndarray) -> np.ndarray:
+        kf, kr = self._rate_constants(T)
+        products, slopes = self.products.gradients(self._base(state, aux))
+        if self.in_activities:
+            # As in ThermodynamicReaction.flux_gradient: a change in c_k moves a_k
+            # directly and every activity through the ionic strength.
+            slopes = (slopes * (aux.gamma / aux.c_ref)
+                      + products[:, None] * (self.products.exponents @ dlngamma_dc))
+        return kf[:, None] * slopes[:self.size] - kr[:, None] * slopes[self.size:]
+
+
+class _PowerProducts:
+    """∏_i x_i^e_i for each row e of an exponent matrix, and its gradient in x.
+
+    Each row comes out as _power_product and _power_product_gradient give it, with
+    zeros treated alike and the factors multiplied in the same order.
+    """
+
+    def __init__(self, exponents: np.ndarray):
+        self.exponents = exponents
+        self.rows, self.cols = np.nonzero(exponents)
+        self.values = exponents[self.rows, self.cols]
+
+    def _factors(self, x: np.ndarray) -> np.ndarray:
+        """x_i^e_i in place of each exponent e_i, and one where it is zero."""
+        base = x[self.cols]
+        positive = base > 0.0
+        if positive.all():
+            powers = np.power(base, self.values)
+        else:
+            # A zero or negative x counts as itself under a first-order exponent
+            # and as zero under any other.
+            powers = np.where(positive, np.power(np.where(positive, base, 1.0), self.values),
+                              np.where(self.values == 1.0, base, 0.0))
+        factors = np.ones(self.exponents.shape)
+        factors[self.rows, self.cols] = powers
+        return factors
+
+    def __call__(self, x: np.ndarray) -> np.ndarray:
+        return self._factors(x).prod(axis=1)
+
+    def gradients(self, x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """The products, and d(product)/dx_k for each row, one row each."""
+        factors = self._factors(x)
+        # For each exponent, the product of the other factors in its row.
+        rest = factors[self.rows]
+        rest[np.arange(self.rows.size), self.cols] = 1.0
+        rest = rest.prod(axis=1)
+        base, e = x[self.cols], self.values
+        slope = np.where(e == 1.0, rest, 0.0)
+        positive = (base > 0.0) & (e != 1.0)
+        slope[positive] = e[positive] * base[positive] ** (e[positive] - 1.0) * rest[positive]
+        # A power below one rises infinitely steeply from zero.
+        slope[(base == 0.0) & (e < 1.0)] = np.inf
+        slope[rest == 0.0] = 0.0
+        gradients = np.zeros(self.exponents.shape)
+        gradients[self.rows, self.cols] = slope
+        return factors.prod(axis=1), gradients
 
 
 def _power_product(x: np.ndarray, exponents: np.ndarray) -> float:
