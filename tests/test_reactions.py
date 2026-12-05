@@ -314,6 +314,91 @@ def test_equilibrium_rows_match_each_reactions_own():
                                        atol=1e-15 * np.max(np.abs(own)))
 
 
+def test_kinetic_fluxes_match_each_reactions_own():
+    # Three or more kinetic reactions of one kind, thermodynamic or mass action,
+    # are evaluated together; a subclass that redefines its flux, any other
+    # reaction and an equilibrium one are not. The states take in an absent
+    # species, under an order of 0.5 where the slope is infinite, and one an
+    # integrator has left slightly negative.
+    from reactions.activity import ActivityCoefficientDavies
+    from reactions.ionic_strength import IonicStrengthBackground
+
+    class Doubled(MassActionReaction):
+        def flux(self, state, aux, T):
+            return 2.0 * super().flux(state, aux, T)
+
+    def kinetic(text, dS):
+        return ThermodynamicReaction(text, mode="kinetic",
+                                     equilibrium_constant=EquilibriumConstantVantHoff(dH=-2e4, dS=dS),
+                                     rate_constant=RateConstantArrhenius(A=1e6, Ea=2e4))
+
+    model = ReactionModel(
+        [Component("A", charge=1), Component("B", charge=-1), Component("C"),
+         Component("D", charge=2), Component("E")],
+        [
+            kinetic("A + B <-> C", -50.0),
+            kinetic("C <-> D + 2 B", -60.0),
+            kinetic("A <-> E", -55.0),
+            MassActionReaction("A + B -> C", kf=0.3),
+            MassActionReaction("C <-> E", kf=1.2, kr=0.4, exponent_fwd=np.array([0.5, 0.0]),
+                               exponent_bwd=np.array([0.0, 1.5])),
+            MassActionReaction("D <-> 2 E", kf=0.7, kr=0.2),
+            Doubled("B <-> E", kf=1.0, kr=1.0),
+            EnzymaticReaction("C -> D", rate=MichaelisMenten(Vmax=2.0, Km=5.0, substrate="C")),
+            ThermodynamicReaction("A <-> D", mode="equil", equilibrium_constant=EquilibriumConstant(3.0)),
+        ],
+        ionic_strength=IonicStrengthBackground(I_bg=100.0),
+        activity_coefficient=ActivityCoefficientDavies(),
+    )
+    assert [batch.rows for batch in model._kinetic.batches] == [[0, 1, 2], [3, 4, 5]]
+    assert [row for row, _ in model._kinetic.others] == [6, 7]
+
+    T = 310.0
+    for c in ([40.0, 25.0, 10.0, 5.0, 60.0], [40.0, 25.0, 0.0, 5.0, 60.0],
+              [40.0, 25.0, 10.0, 5.0, -1e-9]):
+        state = model.make_state(np.array(c), T)
+        aux = model.make_aux(state)
+        dlngamma_dc = model._dlngamma_dc(state, aux)
+        fluxes = model._kinetic.fluxes(state, aux, T)
+        gradients, exact = model._kinetic.gradients(state, aux, T, dlngamma_dc)
+        assert exact.all()
+        own_fluxes = []
+        for row, j in enumerate(model._kinetic.reactions):
+            rxn = model.reactions[j]
+            own_fluxes.append(rxn.flux(state, aux, T))
+            assert fluxes[row] == pytest.approx(own_fluxes[-1], rel=1e-13, abs=1e-15)
+            own = rxn.flux_gradient(state, aux, T, dlngamma_dc)
+            np.testing.assert_allclose(gradients[row], own, rtol=1e-13,
+                                       atol=1e-15 * np.max(np.abs(own[np.isfinite(own)])))
+        if c[2] == 0.0:
+            assert np.isinf(gradients[4, 2])   # C <-> E, with C to the power 0.5
+        np.testing.assert_allclose(model.source_term(np.array(c), T),
+                                   model.S[:, model._kinetic.reactions] @ own_fluxes,
+                                   rtol=1e-13, atol=1e-12)
+
+
+def test_a_kinetic_network_is_evaluated_without_asking_each_reaction(monkeypatch):
+    # Ten mass-action reactions take their fluxes and gradients from one array
+    # evaluation, so none is asked for its own. Asking each in turn, as before,
+    # made an evaluation cost reactions × species.
+    calls = []
+    for method in ("flux", "flux_gradient"):
+        def counted(self, *args, _own=getattr(MassActionReaction, method), _name=method):
+            calls.append(_name)
+            return _own(self, *args)
+        monkeypatch.setattr(MassActionReaction, method, counted)
+
+    model = ReactionModel([Component(f"X{i}") for i in range(11)],
+                          [MassActionReaction(f"X{i} <-> X{i + 1}", kf=1.0, kr=0.5) for i in range(10)])
+    c = np.linspace(1.0, 11.0, 11)
+    source = model.source_term(c, 298.15)
+    model.jacobian(c, None, 298.15)
+    assert calls == []
+    # X0 only reacts away and X10 only forms: 1·1 - 0.5·2 = 0 and 1·10 - 0.5·11 = 4.5.
+    assert source[0] == pytest.approx(0.0, abs=1e-12)
+    assert source[10] == pytest.approx(4.5)
+
+
 def test_check_conservation_finds_isomerization_invariant(ab_components):
     rxn = MassActionReaction("A <-> B", kf=1.0, kr=1.0)
     model = ReactionModel(ab_components, [rxn])
