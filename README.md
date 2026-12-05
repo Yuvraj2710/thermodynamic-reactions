@@ -213,8 +213,9 @@ concentrations. `ActivityCoefficientDavies(epsilon_r=...)` makes the Debye-Hück
 coefficient temperature dependent through the permittivity of the solvent.
 
 `reactions.common` carries literature data for water autoionization, acetate, phosphate,
-citrate, Tris, HEPES and MOPS — including the enthalpies, so a Tris buffer drifts with
-temperature the way a real one does.
+citrate, Tris, HEPES and MOPS. Water and Tris come with their reaction enthalpies, so a
+Tris buffer drifts with temperature the way a real one does; the others keep their 25 °C
+constants at every temperature, as the comparison with the pH standards below shows.
 
 ## Running it inside a column simulation
 
@@ -315,6 +316,21 @@ The lab vessel stays within about 1 K of its jacket and converts 33 % in the fir
 The plant vessel runs away to 26.5 K above its jacket, most of the 35.9 K adiabatic rise,
 and converts 88 % in the same hour.
 
+### The model against the pH standards
+
+[`examples/ph_standards.py`][standards-script] makes up the standard buffers that define
+the pH scale from `reactions.common`, with Davies activities, and compares their pH with
+the certified values: the NIST phosphate standards from 5 to 50 °C, the NBS Tris/Tris·HCl
+standard from 0 to 50 °C and potassium dihydrogen citrate at 25 °C:
+
+![Model and certified pH of the phosphate and Tris standards against temperature, and their difference][standards-figure]
+
+At 25 °C the model is within 0.02 of all four standards, where ideal activities would put
+phosphate 0.33 too high. Tris carries its reaction enthalpy and follows its standard's fall
+of 1.40 pH units from 0 to 50 °C, staying 0.02 to 0.03 low. Phosphate has no enthalpy in
+`reactions.common`, so the model holds its 25 °C pH while the standards fall by 0.12
+between 5 and 50 °C, which leaves it up to 0.08 off at either end.
+
 ## What is in here
 
 | Module | Contents |
@@ -347,7 +363,7 @@ reactions are added.
 
 ## Validation
 
-393 tests, including the reference cases:
+401 tests, including the reference cases:
 
 - `K = 4` with 1000 mol/m³ of A gives exactly 200/800
 - Davies `gamma(H+)` at `I = 150 mM`, 25 °C is 0.7600
@@ -356,6 +372,9 @@ reactions are added.
   11.635 at `I = 150 mM`
 - the pH of a single acid, base or salt in water, from acetic acid and KH2PO4 to Tris
   hydrochloride, matches the root of its charge balance to 1e-8
+- at 25 °C the NIST phosphate and Tris standards and potassium dihydrogen citrate come out
+  within 0.02 of their certified pH, and Tris falls from 0 to 50 °C by 1.404 against its
+  standard's 1.401
 - kinetic trajectories relax onto the independently solved equilibrium
 - conserved moieties from the null space match the expected mass balances
 - the analytic `ReactionModel.jacobian` matches finite differences of the residual to
@@ -423,5 +442,7 @@ a GPL v3 solver and keeps that project's copyright header, as
 [cycle-figure]: https://raw.githubusercontent.com/Yuvraj2710/thermodynamic-reactions/main/examples/temperature_cycle.png
 [scale-up-script]: https://github.com/Yuvraj2710/thermodynamic-reactions/blob/main/examples/reactor_scale_up.py
 [scale-up-figure]: https://raw.githubusercontent.com/Yuvraj2710/thermodynamic-reactions/main/examples/reactor_scale_up.png
+[standards-script]: https://github.com/Yuvraj2710/thermodynamic-reactions/blob/main/examples/ph_standards.py
+[standards-figure]: https://raw.githubusercontent.com/Yuvraj2710/thermodynamic-reactions/main/examples/ph_standards.png
 [license]: https://github.com/Yuvraj2710/thermodynamic-reactions/blob/main/LICENSE
 [cpp-license]: https://github.com/Yuvraj2710/thermodynamic-reactions/blob/main/cpp/README.md#license
