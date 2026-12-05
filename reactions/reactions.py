@@ -250,6 +250,17 @@ class MassActionReaction(ReactionBase):
         ln_c = np.log(np.maximum(c, _LOG_FLOOR))
         return float(np.sum((self.exponents_bwd - self.exponents_fwd) * ln_c) - np.log(kf / kr))
 
+    def equilibrium_residual_gradient(
+        self, state: State, aux: AuxiliaryState, T: float, dlngamma_dc: np.ndarray
+    ) -> np.ndarray:
+        # d/dc_k Σ_i (e_bwd - e_fwd)_i ln c_i = (e_bwd - e_fwd)_k / c_k, over the
+        # species above the logarithm's floor; below it the residual is flat.
+        # Concentrations, not activities, so the activity coupling does not enter.
+        c = state.c
+        active = c > _LOG_FLOOR
+        orders = np.where(active, self.exponents_bwd - self.exponents_fwd, 0.0)
+        return np.divide(orders, c, out=np.zeros(c.size), where=active)
+
 
 class ThermodynamicReaction(ReactionBase):
     """Thermodynamically consistent reaction.

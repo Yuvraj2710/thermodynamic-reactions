@@ -53,6 +53,30 @@ def test_mass_action_accepts_rate_constant_objects(ab_components):
     assert hot > cold
 
 
+def test_mass_action_equilibrium_gradient(ab_components):
+    # The residual is Σ (e_bwd - e_fwd)_i ln c_i - ln(kf/kr). With the rate laws
+    # kf c_A² and kr c_B the orders are -2 and 1, so the slope in c_k is order_k / c_k.
+    rxn = MassActionReaction("A <-> B", kf=2.0, kr=0.5,
+                             exponent_fwd=np.array([2.0, 0.0]), exponent_bwd=np.array([0.0, 1.0]))
+    model = ReactionModel(ab_components, [rxn])
+
+    def residual(c):
+        state = model.make_state(np.asarray(c, dtype=float))
+        return rxn.equilibrium_residual(state, model.make_aux(state), 298.15)
+
+    def gradient(c):
+        state = model.make_state(np.asarray(c, dtype=float))
+        return rxn.equilibrium_residual_gradient(state, model.make_aux(state), 298.15,
+                                                 np.zeros((2, 2)))
+
+    assert gradient([3.0, 40.0]) == pytest.approx([-2.0 / 3.0, 1.0 / 40.0], rel=1e-15)
+    h = 1e-6 * 3.0
+    assert gradient([3.0, 40.0])[0] == pytest.approx(
+        (residual([3.0 + h, 40.0]) - residual([3.0 - h, 40.0])) / (2.0 * h), rel=1e-8)
+    # An absent species sits below the logarithm's floor, where the residual is flat.
+    assert gradient([3.0, 0.0]) == pytest.approx([-2.0 / 3.0, 0.0], rel=1e-15)
+
+
 # ── thermodynamic consistency ─────────────────────────────────
 
 def test_thermodynamic_reaction_enforces_detailed_balance(ab_components):

@@ -196,6 +196,79 @@ def test_resolves_a_species_at_trace_level():
     assert result["A"] + result["B"] == pytest.approx(1000.0, rel=1e-12)
 
 
+def _phosphate_buffer(idle=0):
+    """Phosphate and water with Davies activities, plus idle uncharged species."""
+    from reactions import common
+    return ReactionModel(
+        [common.phosphate, common.H_plus, common.OH_minus, common.water,
+         *[Component(f"X{k}") for k in range(idle)]],
+        [*common.phosphate_equilibria(), common.autoionization()],
+        activity_coefficient=ActivityCoefficientDavies(),
+    )
+
+
+def _mass_action_at_rest(idle=0):
+    """A mass-action reaction, which solve_equilibrium holds where its net flux vanishes."""
+    return ReactionModel(
+        [Component("A"), Component("B"), *[Component(f"X{k}") for k in range(idle)]],
+        [MassActionReaction("A <-> B", kf=2.0, kr=0.5,
+                            exponent_fwd=np.array([2.0, 0.0]), exponent_bwd=np.array([0.0, 1.0]))],
+    )
+
+
+def _model_evaluations(model, c0, **kw):
+    """How many times solve_equilibrium evaluates the model's activities."""
+    calls = 0
+    make_aux = model.make_aux
+
+    def counted(state):
+        nonlocal calls
+        calls += 1
+        return make_aux(state)
+
+    model.make_aux = counted
+    solve_equilibrium(model, c0, **kw)
+    return calls
+
+
+@pytest.mark.parametrize("build, c0, prescribed", [
+    (_phosphate_buffer, {"H2PO4-": 50.0, "HPO4-2": 50.0, "H+": 1e-4, "OH-": 1e-4},
+     {"H2O": 1000.0 / 0.018015}),
+    (_mass_action_at_rest, {"A": 1000.0}, None),
+], ids=["thermodynamic", "mass-action"])
+def test_newton_steps_cost_the_same_however_many_species(build, c0, prescribed):
+    # Differencing the Jacobian took two model evaluations per species at every
+    # Newton step, so ten species that take part in nothing made each step twenty
+    # evaluations dearer. The reactions' exact gradients cost one per step.
+    idle = {f"X{k}": 1.0 for k in range(10)}
+    few = _model_evaluations(build(), c0, prescribed=prescribed)
+    many = _model_evaluations(build(idle=10), {**c0, **idle}, prescribed=prescribed)
+    assert many == few
+
+
+class _NoGradient(ThermodynamicReaction):
+    """A reaction that offers no gradient, as a user's own reaction class may not."""
+
+    def equilibrium_residual_gradient(self, state, aux, T, dlngamma_dc):
+        return None
+
+
+@pytest.mark.parametrize("K", [3.0, 1e-40])
+def test_a_reaction_without_a_gradient_is_differenced(K):
+    # B <-> C has its row differenced while A <-> B keeps its exact one. K = 1e-40
+    # leaves C at trace level, where the step has to grow with |ln c| to stay
+    # above the rounding of ln(a).
+    model = ReactionModel([Component("A"), Component("B"), Component("C")], [
+        ThermodynamicReaction("A <-> B", mode="equil",
+                              equilibrium_constant=EquilibriumConstant(2.0)),
+        _NoGradient("B <-> C", mode="equil", equilibrium_constant=EquilibriumConstant(K)),
+    ])
+    result = solve_equilibrium(model, c0={"A": 1000.0})
+    assert result["B"] / result["A"] == pytest.approx(2.0, rel=1e-8)
+    assert result["C"] / result["B"] == pytest.approx(K, rel=1e-6, abs=0)
+    assert result["A"] + result["B"] + result["C"] == pytest.approx(1000.0, rel=1e-12)
+
+
 def test_unconverged_solve_raises_instead_of_returning(ab_equilibrium_model):
     # Running out of iterations must surface as an error, never as a result.
     with pytest.raises(ConvergenceError, match="did not converge"):

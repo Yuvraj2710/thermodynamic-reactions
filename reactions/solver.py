@@ -158,7 +158,9 @@ def _equilibrate(
 
     The residual stacks one row per held reaction, zero where its net flux
     vanishes (ln Q - ln K for a thermodynamic reaction), on top of one row per
-    conserved moiety. Returns the full concentration vector with the
+    conserved moiety. Each reaction row of the Jacobian is the reaction's own
+    exact gradient, all taken at one evaluation of the model; a reaction that
+    offers none is differenced. Returns the full concentration vector with the
     free species at equilibrium.
     """
     c = c.copy()
@@ -189,11 +191,15 @@ def _equilibrate(
         rate_species |= model.reactions[j].stoichiometry_vec != 0.0
     rate_species = rate_species[free]
 
-    def equilibrium_rows(y: np.ndarray) -> np.ndarray:
+    def evaluate(y: np.ndarray):
+        """The state with the free species at exp(y), and its auxiliary state."""
         c_trial = c.copy()
         c_trial[free] = np.exp(y)
         state = model.make_state(c_trial, T)
-        aux = model.make_aux(state)
+        return state, model.make_aux(state)
+
+    def equilibrium_rows(y: np.ndarray) -> np.ndarray:
+        state, aux = evaluate(y)
         return np.array([model.reactions[j].equilibrium_residual(state, aux, T)
                          for j in held])
 
@@ -213,33 +219,50 @@ def _equilibrate(
             break
 
         jac = np.empty((r.size, y.size))
-        # Equilibrium rows by central differences. For a trace species ln(a) is
-        # large in magnitude (about -64 at 1e-25 mol/m³) and carries a rounding
-        # error to match, so the step grows with |ln c| to stay well above it.
-        for k in range(y.size):
-            h = DIFF_STEP * max(1.0, abs(y[k]))
-            up, down = y.copy(), y.copy()
-            up[k] += h
-            down[k] -= h
-            jac[:n_held, k] = (equilibrium_rows(up) - equilibrium_rows(down)) / (2.0 * h)
+        c_free = np.exp(y)
+        # A reaction row is its reaction's exact gradient in c, chained to ln(c)
+        # by scaling column k with c_k. The gradient includes the activity
+        # coupling through the ionic strength, and one evaluation of the model
+        # serves every row, however many species there are. Only a custom
+        # activity model with no derivative has its ln(gamma) differenced here.
+        state, aux = evaluate(y)
+        dlngamma_dc = model._dlngamma_dc(state, aux)
+        exact = np.zeros(n_held, dtype=bool)
+        for row, j in enumerate(held):
+            grad = model.reactions[j].equilibrium_residual_gradient(state, aux, T, dlngamma_dc)
+            if grad is not None:
+                jac[row] = np.asarray(grad, dtype=float)[free] * c_free
+                exact[row] = True
+        # A reaction with no gradient of its own is differenced instead. A
+        # logarithmic row takes central differences in ln(c). For a trace species
+        # ln(a) is large in magnitude (about -64 at 1e-25 mol/m³) and carries a
+        # rounding error to match, so the step grows with |ln c| to stay well above it.
+        differenced = np.flatnonzero(~exact & ~rate_rows)
+        if differenced.size:
+            for k in range(y.size):
+                h = DIFF_STEP * max(1.0, abs(y[k]))
+                up, down = y.copy(), y.copy()
+                up[k] += h
+                down[k] -= h
+                change = equilibrium_rows(up) - equilibrium_rows(down)
+                jac[differenced, k] = change[differenced] / (2.0 * h)
         # A rate row is differenced in c, then chained to ln(c). The rate of a
         # reaction far from rest is dominated by its large species, so a relative
         # nudge to a trace one changes it by less than its rounding and reads as
         # zero. A step sized to the largest participating concentration is
         # resolved, and multiplying d(row)/dc_k by c_k loses nothing.
-        if rate_rows.any():
-            c_free = np.exp(y)
+        differenced = np.flatnonzero(~exact & rate_rows)
+        if differenced.size:
             typical = np.max(c_free[rate_species]) if rate_species.any() else 1.0
-            base = r[:n_held][rate_rows]
+            base = r[differenced]
             for k in range(y.size):
                 delta = RATE_STEP * max(c_free[k], typical)
                 bumped = y.copy()
                 bumped[k] = np.log(c_free[k] + delta)
-                change = (equilibrium_rows(bumped)[rate_rows] - base) / delta
-                jac[np.flatnonzero(rate_rows), k] = change * c_free[k]
+                change = (equilibrium_rows(bumped)[differenced] - base) / delta
+                jac[differenced, k] = change * c_free[k]
         # Conservation rows have an exact derivative in ln(c): M[k, n] * c_k
         # divided by the total itself (log rows) or by its scale (linear rows).
-        c_free = np.exp(y)
         denominator = np.where(logarithmic, moieties.T @ c_free, scale)
         jac[n_held:, :] = (moieties * c_free[:, None]).T / denominator[:, None]
 
