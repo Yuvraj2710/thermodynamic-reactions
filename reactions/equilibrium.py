@@ -176,6 +176,7 @@ def pKa(
     value: float,
     dH: Optional[float] = None,
     T_ref: float = 298.15,
+    dCp: Optional[float] = None,
 ) -> EquilibriumConstantBase:
     """Build an equilibrium constant from a pKa value.
 
@@ -184,10 +185,16 @@ def pKa(
     Without dH: returns a fixed EquilibriumConstant.
     With dH [J/mol]: returns EquilibriumConstantVantHoff with dS back-calculated
     so that K(T_ref) matches 10^(-pKa).
+    With dH and dCp [J/(mol·K)], both at T_ref: returns EquilibriumConstantVantHoffCp,
+    whose enthalpy changes with temperature as dH + dCp·(T - T_ref).
     """
     K_val = 10.0 ** (-value)
     if dH is None:
+        if dCp is not None:
+            raise ValueError("pKa: dCp needs dH, the reaction enthalpy at T_ref")
         return EquilibriumConstant(K_val)
 
     dS = (dH / T_ref) + R * np.log(K_val)
-    return EquilibriumConstantVantHoff(dH=dH, dS=dS, T_ref=T_ref)
+    if dCp is None:
+        return EquilibriumConstantVantHoff(dH=dH, dS=dS, T_ref=T_ref)
+    return EquilibriumConstantVantHoffCp(dH=dH, dS=dS, dCp=dCp, T_ref=T_ref)

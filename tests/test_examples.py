@@ -205,20 +205,20 @@ def test_tris_falls_with_temperature_as_its_standard_does(example):
     tris = results["Tris 1:3"]
     assert tris["t"][[0, -1]] == pytest.approx([0.0, 50.0])
     assert tris["certified"][-1] - tris["certified"][0] == pytest.approx(-1.401)
-    assert tris["model"][-1] - tris["model"][0] == pytest.approx(-1.404, abs=5e-4)
+    assert tris["model"][-1] - tris["model"][0] == pytest.approx(-1.406, abs=5e-4)
     gap = tris["model"] - tris["certified"]
-    assert np.all((gap > -0.035) & (gap < -0.015))
+    assert [gap.max(), gap.min()] == pytest.approx([-0.017, -0.023], abs=5e-4)
 
 
-def test_phosphate_keeps_its_25_c_ph_at_every_temperature(example):
-    # common.phosphate_equilibria() has no reaction enthalpies, so nothing moves
-    # the model's phosphate with temperature while the standards fall.
+def test_phosphate_falls_with_temperature_short_of_its_standards(example):
+    # The reaction enthalpies and heat capacities in common.phosphate_equilibria()
+    # move the model's phosphate with temperature, by most of the standards' fall.
     _, results = example("ph_standards")
-    for label, at_5, at_50 in (("phosphate 1:1", -0.0745, 0.0438),
-                               ("phosphate 1:3.5", -0.0817, 0.0360)):
+    for label, at_5, at_50 in (("phosphate 1:1", 0.0004, 0.0330),
+                               ("phosphate 1:3.5", -0.0067, 0.0251)):
         case = results[label]
-        assert np.ptp(case["model"]) < 1e-3
         assert case["certified"][-1] - case["certified"][0] == pytest.approx(-0.118, abs=1e-3)
+        assert case["model"][-1] - case["model"][0] == pytest.approx(-0.086, abs=5e-4)
         gap = case["model"] - case["certified"]
         assert [gap[0], gap[-1]] == pytest.approx([at_5, at_50], abs=1e-4)
 

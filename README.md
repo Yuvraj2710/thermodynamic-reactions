@@ -213,9 +213,11 @@ concentrations. `ActivityCoefficientDavies(epsilon_r=...)` makes the Debye-Hück
 coefficient temperature dependent through the permittivity of the solvent.
 
 `reactions.common` carries literature data for water autoionization, acetate, phosphate,
-citrate, Tris, HEPES and MOPS. Water and Tris come with their reaction enthalpies, so a
-Tris buffer drifts with temperature the way a real one does; the others keep their 25 °C
-constants at every temperature, as the comparison with the pH standards below shows.
+citrate, Tris, HEPES and MOPS. Every buffer ionization comes with its pKa, reaction
+enthalpy and heat capacity at 25 °C from the review by Goldberg, Kishore and Lennen
+(J. Phys. Chem. Ref. Data 31, 231 (2002)), and water with its enthalpy, so a buffer
+drifts with temperature the way a real one does; the comparison with the pH standards
+below shows how closely.
 
 ## Running it inside a column simulation
 
@@ -326,10 +328,10 @@ standard from 0 to 50 °C and potassium dihydrogen citrate at 25 °C:
 ![Model and certified pH of the phosphate and Tris standards against temperature, and their difference][standards-figure]
 
 At 25 °C the model is within 0.02 of all four standards, where ideal activities would put
-phosphate 0.33 too high. Tris carries its reaction enthalpy and follows its standard's fall
-of 1.40 pH units from 0 to 50 °C, staying 0.02 to 0.03 low. Phosphate has no enthalpy in
-`reactions.common`, so the model holds its 25 °C pH while the standards fall by 0.12
-between 5 and 50 °C, which leaves it up to 0.08 off at either end.
+phosphate 0.33 too high. Away from 25 °C the reaction enthalpies and heat capacities move
+it with temperature: Tris follows its standard's fall of 1.40 pH units from 0 to 50 °C,
+staying 0.017 to 0.023 low, and phosphate falls by 0.086 between 5 and 50 °C where its
+standards fall by 0.118, so it is within 0.007 at 5 °C and up to 0.033 high at 50 °C.
 
 ## What is in here
 
@@ -363,7 +365,7 @@ reactions are added.
 
 ## Validation
 
-401 tests, including the reference cases:
+424 tests, including the reference cases:
 
 - `K = 4` with 1000 mol/m³ of A gives exactly 200/800
 - Davies `gamma(H+)` at `I = 150 mM`, 25 °C is 0.7600
@@ -372,9 +374,11 @@ reactions are added.
   11.635 at `I = 150 mM`
 - the pH of a single acid, base or salt in water, from acetic acid and KH2PO4 to Tris
   hydrochloride, matches the root of its charge balance to 1e-8
+- every buffer in `reactions.common` has the pKa, reaction enthalpy and heat capacity of
+  its source at 25 °C, and follows that source's temperature equation from 0 to 50 °C
 - at 25 °C the NIST phosphate and Tris standards and potassium dihydrogen citrate come out
-  within 0.02 of their certified pH, and Tris falls from 0 to 50 °C by 1.404 against its
-  standard's 1.401
+  within 0.02 of their certified pH; from 0 to 50 °C Tris falls by 1.406 against its
+  standard's 1.401, and from 5 to 50 °C phosphate falls by 0.086 against 0.118
 - kinetic trajectories relax onto the independently solved equilibrium
 - conserved moieties from the null space match the expected mass balances
 - the analytic `ReactionModel.jacobian` matches finite differences of the residual to
