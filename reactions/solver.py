@@ -9,7 +9,7 @@ from scipy.integrate import solve_ivp
 from scipy.linalg import null_space
 
 from .core import Solvent
-from .reactions import ReactionModel
+from .reactions import ReactionModel, _EquilibriumRows
 
 DIFF_STEP = 1e-5       # central-difference step in ln(c), scaled by max(1, |ln c|)
 MAX_LOG_STEP = 10.0    # largest Newton step in ln(c), i.e. a factor of e^10 per iteration
@@ -160,8 +160,10 @@ def _equilibrate(
     vanishes (ln Q - ln K for a thermodynamic reaction), on top of one row per
     conserved moiety. Each reaction row of the Jacobian is the reaction's own
     exact gradient, all taken at one evaluation of the model; a reaction that
-    offers none is differenced. Returns the full concentration vector with the
-    free species at equilibrium.
+    offers none is differenced. The rows of thermodynamic reactions and their
+    gradients come from one matrix product each, with ln K worked out once for
+    the solve. Returns the full concentration vector with the free species at
+    equilibrium.
     """
     c = c.copy()
 
@@ -198,10 +200,11 @@ def _equilibrate(
         state = model.make_state(c_trial, T)
         return state, model.make_aux(state)
 
+    # The temperature is fixed for the solve, so each ln K is worked out once.
+    rows = _EquilibriumRows(model, held, T)
+
     def equilibrium_rows(y: np.ndarray) -> np.ndarray:
-        state, aux = evaluate(y)
-        return np.array([model.reactions[j].equilibrium_residual(state, aux, T)
-                         for j in held])
+        return rows.residuals(*evaluate(y))
 
     def residual(y: np.ndarray) -> np.ndarray:
         totals = moieties.T @ np.exp(y)
@@ -226,13 +229,9 @@ def _equilibrate(
         # serves every row, however many species there are. Only a custom
         # activity model with no derivative has its ln(gamma) differenced here.
         state, aux = evaluate(y)
-        dlngamma_dc = model._dlngamma_dc(state, aux)
-        exact = np.zeros(n_held, dtype=bool)
-        for row, j in enumerate(held):
-            grad = model.reactions[j].equilibrium_residual_gradient(state, aux, T, dlngamma_dc)
-            if grad is not None:
-                jac[row] = np.asarray(grad, dtype=float)[free] * c_free
-                exact[row] = True
+        gradients, exact = rows.gradients(state, aux, model._dlngamma_dc(state, aux))
+        exact_rows = np.flatnonzero(exact)
+        jac[exact_rows] = gradients[np.ix_(exact_rows, free)] * c_free
         # A reaction with no gradient of its own is differenced instead. A
         # logarithmic row takes central differences in ln(c). For a trace species
         # ln(a) is large in magnitude (about -64 at 1e-25 mol/m³) and carries a

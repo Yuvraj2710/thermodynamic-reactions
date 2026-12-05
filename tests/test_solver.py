@@ -269,6 +269,48 @@ def test_a_reaction_without_a_gradient_is_differenced(K):
     assert result["A"] + result["B"] + result["C"] == pytest.approx(1000.0, rel=1e-12)
 
 
+class _Shifted(ThermodynamicReaction):
+    """Rests at Q = 2K: a reaction class that redefines its residual."""
+
+    def equilibrium_residual(self, state, aux, T):
+        return super().equilibrium_residual(state, aux, T) - np.log(2.0)
+
+
+def test_a_reaction_that_redefines_its_residual_keeps_it():
+    # The rows of plain thermodynamic reactions are evaluated together as
+    # ν·ln a - ln K, which must not stand in for a subclass's own residual.
+    model = ReactionModel([Component("A"), Component("B")], [_Shifted(
+        "A <-> B", mode="equil", equilibrium_constant=EquilibriumConstant(4.0))])
+    result = solve_equilibrium(model, c0={"A": 1000.0})
+    assert result["B"] / result["A"] == pytest.approx(8.0, rel=1e-8)
+
+
+class _CountedK(EquilibriumConstant):
+    """A fixed K that counts how often it is asked for."""
+
+    def __init__(self, K_eq):
+        super().__init__(K_eq)
+        self.calls = 0
+
+    def K(self, T):
+        self.calls += 1
+        return super().K(T)
+
+
+def test_k_is_worked_out_once_per_solve():
+    # A start far from equilibrium takes several Newton steps and one at
+    # equilibrium none, yet both ask for K equally often: once to check that
+    # the reaction has an equilibrium, and once for the solve itself.
+    counts = []
+    for c0 in ({"A": 200.0, "B": 800.0}, {"A": 1000.0}):
+        K = _CountedK(4.0)
+        model = ReactionModel([Component("A"), Component("B")], [ThermodynamicReaction(
+            "A <-> B", mode="equil", equilibrium_constant=K)])
+        solve_equilibrium(model, c0=c0)
+        counts.append(K.calls)
+    assert counts[0] == counts[1]
+
+
 def test_unconverged_solve_raises_instead_of_returning(ab_equilibrium_model):
     # Running out of iterations must surface as an error, never as a result.
     with pytest.raises(ConvergenceError, match="did not converge"):

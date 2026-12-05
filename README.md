@@ -84,8 +84,9 @@ saturating, raises instead of being skipped.
 The solve is Newton's method in ln(c). Each reaction's row of the Jacobian is its own
 exact gradient, so the Jacobian of a step costs one evaluation of the model however many
 species there are. A reaction class or custom activity model that gives no derivative is
-differenced instead. `simulate` runs the same solve at every step when a model has
-equilibrium reactions.
+differenced instead. The rows of all thermodynamic reactions, ν·ln a − ln K, and their
+gradients come from one matrix product each, with ln K worked out once per solve.
+`simulate` runs the same solve at every step when a model has equilibrium reactions.
 
 ## Kinetics with temperature dependence
 
@@ -336,7 +337,7 @@ reactions are added.
 
 ## Validation
 
-370 tests, including the reference cases:
+373 tests, including the reference cases:
 
 - `K = 4` with 1000 mol/m³ of A gives exactly 200/800
 - Davies `gamma(H+)` at `I = 150 mM`, 25 °C is 0.7600
