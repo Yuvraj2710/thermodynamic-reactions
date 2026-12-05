@@ -73,6 +73,46 @@ def test_sweep_holds_the_proton_activity_under_davies():
         assert sum(row[model.species_index[n]] for n in PHOSPHATE) == pytest.approx(100.0, rel=1e-10)
 
 
+def _evaluations_per_point(model, pH, c0):
+    """How many times a sweep evaluates the model's activities at each pH, on average."""
+    calls = 0
+    make_aux = model.make_aux
+
+    def counted(state):
+        nonlocal calls
+        calls += 1
+        return make_aux(state)
+
+    model.make_aux = counted
+    rx.solve_equilibrium_sweep(model, pH, c0)
+    return calls / len(pH)
+
+
+def test_an_activity_model_adds_no_loop_of_solves_to_a_sweep():
+    # The proton activity is held inside the solve, so γ(H+) settles along with
+    # the composition. Settling it in a loop of whole solves instead cost about
+    # eight times as many evaluations per pH under Davies as in ideal solution.
+    pH = np.linspace(5.0, 9.0, 9)
+    c0 = {name: 25.0 for name in PHOSPHATE}
+    ideal = _evaluations_per_point(phosphate_model(), pH, c0)
+    davies = _evaluations_per_point(
+        phosphate_model(ionic_strength=rx.IonicStrengthBackground(I_bg=150.0),
+                        activity_coefficient=rx.ActivityCoefficientDavies()), pH, c0)
+    assert davies < 2.0 * ideal
+
+
+def test_sweep_of_a_model_without_reactions_holds_the_activity():
+    # With nothing to react, holding the activity still has to settle γ(H+)
+    # against the ionic strength the protons themselves add.
+    model = rx.ReactionModel([common.H_plus, rx.Component("Cl-", charge=-1)], [],
+                             activity_coefficient=rx.ActivityCoefficientDavies())
+    sweep = rx.solve_equilibrium_sweep(model, [1.0, 2.0], {"Cl-": 50.0})
+    for row, target in zip(sweep.c, [1.0, 2.0]):
+        gamma = model.make_aux(model.make_state(row)).gamma[0]
+        assert gamma * row[0] / 1000.0 == pytest.approx(10.0**-target, rel=1e-10)
+        assert row[1] == pytest.approx(50.0, rel=1e-12)
+
+
 def test_sweep_needs_a_proton_species():
     model = rx.ReactionModel([rx.Component("A"), rx.Component("B")], [
         rx.ThermodynamicReaction("A <-> B", mode="equil",
