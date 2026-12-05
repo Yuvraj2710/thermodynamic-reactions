@@ -196,6 +196,77 @@ def test_resolves_a_species_at_trace_level():
     assert result["A"] + result["B"] == pytest.approx(1000.0, rel=1e-12)
 
 
+# One acid, base or salt dissolved in water: the acid system, what is dissolved
+# [mol/m3], the pKa values, the charge of the fully protonated form and the net
+# charge of the counter-ions [mol/L].
+SINGLE_SOLUTES = {
+    "acetic acid": ("acetic_acid", {"HAc": 100.0}, [4.756], 0, 0.0),
+    "sodium acetate": ("acetic_acid", {"Ac-": 100.0, "Na+": 100.0}, [4.756], 0, 0.1),
+    "KH2PO4": ("phosphate", {"H2PO4-": 25.0, "K+": 25.0}, [2.148, 7.198, 12.35], 0, 0.025),
+    "phosphoric acid": ("phosphate", {"H3PO4": 10.0}, [2.148, 7.198, 12.35], 0, 0.0),
+    "KH2 citrate": ("citric_acid", {"H2Cit-": 50.0, "K+": 50.0}, [3.128, 4.761, 6.396], 0, 0.05),
+    "Tris base": ("tris", {"Tris": 50.0}, [8.072], +1, 0.0),
+    "Tris hydrochloride": ("tris", {"TrisH+": 50.0, "Cl-": 50.0}, [8.072], +1, -0.05),
+    "HEPES": ("hepes", {"HEPESH": 50.0}, [7.55], 0, 0.0),
+}
+
+
+def _single_solute(system, activity_coefficient=None):
+    """The acid system with water and the counter-ions, solved for what is dissolved."""
+    from reactions import common
+    from reactions.formulation import Solution
+
+    name, solutes = SINGLE_SOLUTES[system][:2]
+    model = ReactionModel(
+        [getattr(common, name), common.H_plus, common.OH_minus, common.water,
+         Component("Na+", charge=+1), Component("K+", charge=+1), Component("Cl-", charge=-1)],
+        [*getattr(common, f"{name}_equilibria")(), common.autoionization()],
+        activity_coefficient=activity_coefficient,
+    )
+    solution = Solution(common.water, solutes=solutes)
+    return model, solve_equilibrium(model, solution.c0, prescribed=solution.prescribed)
+
+
+def _charge_balance_pH(pkas, total, charge_of_acid, counter_ions):
+    """pH of an ideal solution of one acid system, from its charge balance alone."""
+    from scipy.optimize import brentq
+
+    K = 10.0 ** -np.asarray(pkas)
+
+    def net_charge(pH):
+        h = 10.0 ** -pH
+        amounts = np.concatenate([[1.0], np.cumprod(K / h)])   # H_nA, H_(n-1)A, ...
+        charges = charge_of_acid - np.arange(amounts.size)
+        return h - 1e-14 / h + counter_ions + total * (amounts @ charges) / amounts.sum()
+
+    return brentq(net_charge, 0.0, 14.0, xtol=1e-12)
+
+
+@pytest.mark.parametrize("system", SINGLE_SOLUTES)
+def test_ph_of_a_single_acid_base_or_salt(system):
+    # In a solution of one substance the proton balance is zero and every species
+    # in it starts at the 1e-10 mol/m3 default. Held as its difference over that
+    # starting size, its row grew a billion-fold as the species rose and the solve
+    # stalled; held as the balance of its two sides it stays of order one.
+    _, solutes, pkas, charge_of_acid, counter_ions = SINGLE_SOLUTES[system]
+    total = sum(c for name, c in solutes.items() if name not in ("Na+", "K+", "Cl-")) / 1000.0
+    _, c = _single_solute(system)
+    expected = _charge_balance_pH(pkas, total, charge_of_acid, counter_ions)
+    assert -np.log10(c["H+"] / 1000.0) == pytest.approx(expected, abs=1e-8)
+
+
+@pytest.mark.parametrize("system", SINGLE_SOLUTES)
+def test_single_solute_with_davies_activities_settles(system):
+    # The activity coefficients move with the ionic strength the solution makes
+    # for itself: the result must be electroneutral and hold every equilibrium.
+    model, c = _single_solute(system, ActivityCoefficientDavies())
+    state = model.make_state(c)
+    aux = model.make_aux(state)
+    assert abs(model.charges @ state.c) < 1e-9 * aux.I
+    for rxn in model.reactions:
+        assert rxn.equilibrium_residual(state, aux, state.T) == pytest.approx(0.0, abs=1e-9)
+
+
 def _phosphate_buffer(idle=0):
     """Phosphate and water with Davies activities, plus idle uncharged species."""
     from reactions import common
