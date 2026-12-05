@@ -9,7 +9,7 @@ from scipy.integrate import solve_ivp
 from scipy.linalg import null_space
 
 from .core import Solvent
-from .reactions import ReactionModel, _EquilibriumRows
+from .reactions import ReactionModel, _activities, _EquilibriumRows
 
 DIFF_STEP = 1e-5       # central-difference step in ln(c), scaled by max(1, |ln c|)
 MAX_LOG_STEP = 10.0    # largest Newton step in ln(c), i.e. a factor of e^10 per iteration
@@ -75,8 +75,36 @@ def solve_equilibrium(
             constants do not multiply to one, ends here.
     """
     T = T if T is not None else model.default_T
-    prescribed = prescribed or {}
+    c, free, held, moieties = _equilibrium_system(model, c0, T, prescribed or {})
+    if not held:
+        return _as_dict(model, c)
 
+    targets = moieties.T @ c[free]
+    c = _equilibrate(model, c, free, held, moieties, targets, T, max_iter, tol)
+    return _as_dict(model, c)
+
+
+def _equilibrium_system(
+    model: ReactionModel,
+    c0: dict[str, float],
+    T: float,
+    prescribed: dict[str, float],
+    activities: tuple[int, ...] = (),
+) -> tuple[np.ndarray, list[int], list[int], np.ndarray]:
+    """The starting composition and the sub-system an equilibrium solve iterates on.
+
+    Returns (c, free, held, moieties): the composition from c0, with a missing
+    species at 1e-10 and a prescribed one at its value; the free species, which
+    the solve moves; the held reactions, every one that is not inert; and the
+    conserved moieties of the held reactions over the free species, one per
+    column. A prescribed species is buffered from outside, so matter flows in
+    and out through it and it takes part in no conservation law. A species in
+    activities, held at an activity rather than a concentration, is free but
+    buffered from outside all the same: its row of moieties is zero.
+
+    Raises ValueError or NotImplementedError, as solve_equilibrium documents,
+    for a reaction with no state of rest.
+    """
     c = np.full(model.n_species, 1e-10)
     for name, val in c0.items():
         if name in model.species_index:
@@ -90,25 +118,21 @@ def solve_equilibrium(
             prescribed_indices.add(idx)
 
     held = [j for j, rxn in enumerate(model.reactions) if not rxn.is_inert(T)]
-    if not held:
-        return _as_dict(model, c)
+    free = [i for i in range(model.n_species) if i not in prescribed_indices]
 
     # A reaction with no state of rest, irreversible or saturating, raises here
     # with its own explanation rather than being skipped.
-    probe = model.make_state(c, T)
-    probe_aux = model.make_aux(probe)
-    for j in held:
-        model.reactions[j].equilibrium_residual(probe, probe_aux, T)
+    if held:
+        probe = model.make_state(c, T)
+        probe_aux = model.make_aux(probe)
+        for j in held:
+            model.reactions[j].equilibrium_residual(probe, probe_aux, T)
 
-    free = [i for i in range(model.n_species) if i not in prescribed_indices]
-    # Conserved moieties of the reaction network, restricted to the free
-    # species: a prescribed species is buffered from outside, so matter flows in
-    # and out through it and it takes part in no conservation law.
-    moieties = _moiety_basis(model.S[np.ix_(free, held)])
-    targets = moieties.T @ c[free]
-
-    c = _equilibrate(model, c, free, held, moieties, targets, T, max_iter, tol)
-    return _as_dict(model, c)
+    conserved = [k for k, i in enumerate(free) if i not in activities]
+    basis = _moiety_basis(model.S[np.ix_([free[k] for k in conserved], held)])
+    moieties = np.zeros((len(free), basis.shape[1]))
+    moieties[conserved] = basis
+    return c, free, held, moieties
 
 
 def _as_dict(model: ReactionModel, c: np.ndarray) -> dict[str, float]:
@@ -153,6 +177,7 @@ def _equilibrate(
     T: float,
     max_iter: int,
     tol: float,
+    activities: Optional[dict[int, float]] = None,
 ) -> np.ndarray:
     """Newton iteration on ln(c[free]) for the equilibrium sub-system.
 
@@ -164,6 +189,12 @@ def _equilibrate(
     gradients come from one matrix product each, with ln K worked out once for
     the solve. Returns the full concentration vector with the free species at
     equilibrium.
+
+    activities maps a free species, by index, to the ln(a) it is held at, as a
+    pH holds the proton's. Each adds the row ln(a) - ln(a_held), solved together
+    with the rest, so the activity coefficient settles with the composition in
+    the one solve. Such a species is buffered from outside and has a zero row in
+    moieties, as _equilibrium_system builds it.
     """
     c = c.copy()
 
@@ -206,12 +237,24 @@ def _equilibrate(
     def equilibrium_rows(y: np.ndarray) -> np.ndarray:
         return rows.residuals(*evaluate(y))
 
+    # Species held at an activity: their indices, their columns in y and the
+    # ln(a) each is held at.
+    activities = activities or {}
+    pinned = list(activities)
+    pinned_columns = [free.index(i) for i in pinned]
+    ln_pinned = np.array([activities[i] for i in pinned])
+    n_conserved = moieties.shape[1]
+
     def residual(y: np.ndarray) -> np.ndarray:
+        state, aux = evaluate(y)
         totals = moieties.T @ np.exp(y)
         with np.errstate(divide="ignore", invalid="ignore"):
             log_rows = np.log(totals) - log_targets
         conservation = np.where(logarithmic, log_rows, (totals - targets) / scale)
-        return np.concatenate([equilibrium_rows(y), conservation])
+        parts = [rows.residuals(state, aux), conservation]
+        if pinned:
+            parts.append(np.log(_activities(state.c, aux.gamma, aux.c_ref)[pinned]) - ln_pinned)
+        return np.concatenate(parts)
 
     y = np.log(c[free])
     r = residual(y)
@@ -229,9 +272,16 @@ def _equilibrate(
         # serves every row, however many species there are. Only a custom
         # activity model with no derivative has its ln(gamma) differenced here.
         state, aux = evaluate(y)
-        gradients, exact = rows.gradients(state, aux, model._dlngamma_dc(state, aux))
+        dlngamma_dc = model._dlngamma_dc(state, aux)
+        gradients, exact = rows.gradients(state, aux, dlngamma_dc)
         exact_rows = np.flatnonzero(exact)
         jac[exact_rows] = gradients[np.ix_(exact_rows, free)] * c_free
+        # A held activity's row, ln(γ_i c_i / c°_i), moves with its own ln(c_i)
+        # one for one and with every concentration through γ_i.
+        if pinned:
+            block = dlngamma_dc[np.ix_(pinned, free)] * c_free
+            block[np.arange(len(pinned)), pinned_columns] += 1.0
+            jac[n_held + n_conserved:] = block
         # A reaction with no gradient of its own is differenced instead. A
         # logarithmic row takes central differences in ln(c). For a trace species
         # ln(a) is large in magnitude (about -64 at 1e-25 mol/m³) and carries a
@@ -263,7 +313,8 @@ def _equilibrate(
         # Conservation rows have an exact derivative in ln(c): M[k, n] * c_k
         # divided by the total itself (log rows) or by its scale (linear rows).
         denominator = np.where(logarithmic, moieties.T @ c_free, scale)
-        jac[n_held:, :] = (moieties * c_free[:, None]).T / denominator[:, None]
+        jac[n_held:n_held + n_conserved, :] = ((moieties * c_free[:, None]).T
+                                               / denominator[:, None])
 
         step = np.linalg.lstsq(jac, -r, rcond=None)[0]
         largest = np.max(np.abs(step))

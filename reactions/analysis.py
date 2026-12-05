@@ -9,9 +9,9 @@ import numpy as np
 
 from .core import Solvent
 from .reactions import ReactionModel
-from .solver import ConvergenceError, solve_equilibrium
+from .solver import _equilibrate, _equilibrium_system
 
-ACTIVITY_ITER = 50     # outer iterations to settle γ(H+) at each point of a sweep
+LN10 = np.log(10.0)
 
 
 def speciation_fractions(pH: Union[float, Sequence[float]], pKas: Sequence[float]) -> np.ndarray:
@@ -91,42 +91,36 @@ def solve_equilibrium_sweep(
     """Solve the equilibrium at each pH, with the proton activity held at 10^-pH.
 
     Holding the activity rather than the concentration is what pH means. With
-    an activity model it takes an outer loop, since γ(H+) depends on the ionic
-    strength and so on the composition the solve returns. Each point starts
-    from the one before, which keeps every solve close to its answer, and the
-    totals present in c0 are conserved throughout. Solvent species are held at
-    their pure concentration unless prescribed says otherwise.
+    an activity model γ(H+) depends on the ionic strength, and so on the
+    composition being solved for, so the activity is held by one more equation
+    of the solve and settles with it: each pH takes a single solve. Each point
+    starts from the one before, which keeps every solve close to its answer, and
+    the totals present in c0 are conserved throughout. Solvent species are held
+    at their pure concentration unless prescribed says otherwise.
 
     Raises:
         ValueError: if the model has no proton species.
-        ConvergenceError: if a solve, or the proton activity, does not settle.
+        ConvergenceError: if a solve does not converge.
     """
     T = T if T is not None else model.default_T
     if proton_species not in model.species_index:
         raise ValueError(f"The model has no {proton_species!r} species to hold the pH with.")
     h = model.species_index[proton_species]
     held = _held(model, prescribed)
+    held.pop(proton_species, None)   # the sweep holds its activity instead
 
     pH_values = np.atleast_1d(np.asarray(pH_values, dtype=float))
-    guess = dict(c0)
+    # The sub-system, its conserved moieties and their totals are the same at every pH.
+    c, free, reactions, moieties = _equilibrium_system(model, c0, T, held, activities=(h,))
+    targets = moieties.T @ c[free]
     rows = []
     for pH in pH_values:
-        target = 10.0 ** (-pH)
-        gamma_h = 1.0
-        for _ in range(ACTIVITY_ITER):
-            c_h = target * model.c_refs[h] / gamma_h
-            result = solve_equilibrium(model, guess, T=T, prescribed={**held, proton_species: c_h},
-                                       max_iter=max_iter, tol=tol)
-            c = np.array([result[name] for name in model.species_names])
-            state = model.make_state(c, T)
-            settled = model.make_aux(state).gamma[h]
-            if abs(settled - gamma_h) <= 1e-13 * gamma_h:
-                break
-            gamma_h = settled
-        else:
-            raise ConvergenceError(f"The proton activity did not settle at pH {pH}.")
-        guess = result
-        rows.append(c)
+        # Start the proton where γ(H+) of the composition so far puts this pH.
+        gamma_h = model.make_aux(model.make_state(c, T)).gamma[h]
+        c[h] = 10.0 ** (-pH) * model.c_refs[h] / gamma_h
+        c = _equilibrate(model, c, free, reactions, moieties, targets, T, max_iter, tol,
+                         activities={h: -pH * LN10})
+        rows.append(c.copy())
 
     return SweepResult(pH=pH_values, c=np.vstack(rows), species_names=list(model.species_names))
 

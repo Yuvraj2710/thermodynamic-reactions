@@ -87,6 +87,8 @@ species there are. A reaction class or custom activity model that gives no deriv
 differenced instead. The rows of all thermodynamic reactions, ν·ln a − ln K, and their
 gradients come from one matrix product each, with ln K worked out once per solve.
 `simulate` runs the same solve at every step when a model has equilibrium reactions.
+`solve_equilibrium_sweep` holds the proton activity with one more row of it, so `gamma(H+)`
+settles with the composition and each pH takes a single solve.
 
 ## Kinetics with temperature dependence
 
@@ -337,7 +339,7 @@ reactions are added.
 
 ## Validation
 
-373 tests, including the reference cases:
+375 tests, including the reference cases:
 
 - `K = 4` with 1000 mol/m³ of A gives exactly 200/800
 - Davies `gamma(H+)` at `I = 150 mM`, 25 °C is 0.7600
