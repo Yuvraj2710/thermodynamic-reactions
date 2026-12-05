@@ -1089,6 +1089,65 @@ class ReactionModel:
         return reports
 
 
+def _plain_thermodynamic(rxn: ReactionBase) -> bool:
+    """A ThermodynamicReaction whose residual and gradient are the class's own."""
+    cls = type(rxn)
+    return (isinstance(rxn, ThermodynamicReaction)
+            and cls.equilibrium_residual is ThermodynamicReaction.equilibrium_residual
+            and cls.equilibrium_residual_gradient
+            is ThermodynamicReaction.equilibrium_residual_gradient)
+
+
+class _EquilibriumRows:
+    """The equilibrium residuals of some reactions at one temperature, and their gradients.
+
+    A thermodynamic reaction's residual is ν·ln a - ln K, linear in ln a, so the
+    rows of all of them come from one matrix product, with ln K(T) worked out
+    once, and their gradients from another. Any other reaction, or a subclass
+    that redefines either method, is asked for its own row and gradient.
+    """
+
+    def __init__(self, model: ReactionModel, reactions: list[int], T: float):
+        chosen = [model.reactions[j] for j in reactions]
+        self.T = T
+        self.size = len(chosen)
+        self.batched = np.array([_plain_thermodynamic(rxn) for rxn in chosen], dtype=bool)
+        self.nu = model.S[:, np.asarray(reactions, dtype=int)[self.batched]].T
+        self.ln_K = np.array([np.log(rxn._K.K(T))
+                              for rxn, batched in zip(chosen, self.batched) if batched])
+        self.others = [(row, rxn) for row, rxn in enumerate(chosen) if not self.batched[row]]
+
+    def residuals(self, state: State, aux: AuxiliaryState) -> np.ndarray:
+        """equilibrium_residual of every reaction, in order."""
+        values = np.empty(self.size)
+        if self.ln_K.size:
+            a = _activities(state.c, aux.gamma, aux.c_ref)
+            values[self.batched] = self.nu @ np.log(np.maximum(a, _LOG_FLOOR)) - self.ln_K
+        for row, rxn in self.others:
+            values[row] = rxn.equilibrium_residual(state, aux, self.T)
+        return values
+
+    def gradients(self, state: State, aux: AuxiliaryState,
+                  dlngamma_dc: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """d(equilibrium_residual)/dc of every reaction, one row each, and which
+        rows have one: a reaction that gives none is False there, its row zero."""
+        grads = np.zeros((self.size, state.c.size))
+        exact = self.batched.copy()
+        if self.ln_K.size:
+            # ThermodynamicReaction.equilibrium_residual_gradient, for every row at once.
+            a = _activities(state.c, aux.gamma, aux.c_ref)
+            active = a > _LOG_FLOOR
+            nu = np.where(active, self.nu, 0.0)
+            direct = np.divide(nu, state.c, out=np.zeros_like(nu), where=active)
+            grads[self.batched] = direct + nu @ dlngamma_dc
+        for row, rxn in self.others:
+            grad = rxn.equilibrium_residual_gradient(state, aux, self.T, dlngamma_dc)
+            if grad is not None:
+                grads[row] = grad
+                exact[row] = True
+        return grads, exact
+
+
 def _power_product(x: np.ndarray, exponents: np.ndarray) -> float:
     """Compute ∏ x_i^e_i, handling zeros safely."""
     result = 1.0

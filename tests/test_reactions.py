@@ -267,6 +267,53 @@ def test_multi_species_component_flattens_into_species_list():
     np.testing.assert_allclose(model.charges, [0.0, -1.0, 1.0])
 
 
+def test_equilibrium_rows_match_each_reactions_own():
+    # The rows of plain thermodynamic reactions are evaluated together; every
+    # other reaction, and a subclass that redefines its residual, is asked for
+    # its own. H3PO4 is absent, below the logarithm's floor.
+    from reactions import common
+    from reactions.activity import ActivityCoefficientDavies
+    from reactions.equilibrium import pKa
+    from reactions.reactions import _EquilibriumRows
+
+    class Shifted(ThermodynamicReaction):
+        def equilibrium_residual(self, state, aux, T):
+            return super().equilibrium_residual(state, aux, T) - np.log(2.0)
+
+    model = ReactionModel(
+        [common.phosphate, common.H_plus, Component("X"), Component("Y")],
+        [
+            common.phosphate_equilibria()[0],
+            ThermodynamicReaction("H2PO4- <-> HPO4-2 + H+", mode="kinetic",
+                                  equilibrium_constant=pKa(7.198),
+                                  rate_constant=RateConstantFixed(1e3)),
+            Shifted("HPO4-2 <-> PO4-3 + H+", mode="equil", equilibrium_constant=pKa(12.35)),
+            MassActionReaction("X <-> Y", kf=2.0, kr=0.5),
+            CustomReaction("X <-> Y", mode="equil", rate=CustomRate(
+                lambda s, a, idx: 2.0 * s.c[idx["X"]] - 0.5 * s.c[idx["Y"]])),
+        ],
+        activity_coefficient=ActivityCoefficientDavies(),
+    )
+    state = model.make_state({"H3PO4": 0.0, "H2PO4-": 40.0, "HPO4-2": 60.0, "PO4-3": 1e-3,
+                              "H+": 1e-4, "X": 3.0, "Y": 7.0})
+    aux = model.make_aux(state)
+    dlngamma_dc = model._dlngamma_dc(state, aux)
+
+    rows = _EquilibriumRows(model, list(range(5)), 298.15)
+    values = rows.residuals(state, aux)
+    gradients, exact = rows.gradients(state, aux, dlngamma_dc)
+
+    assert list(rows.batched) == [True, True, False, False, False]
+    for row, rxn in enumerate(model.reactions):
+        assert values[row] == pytest.approx(rxn.equilibrium_residual(state, aux, 298.15),
+                                            rel=1e-12, abs=1e-12)
+        own = rxn.equilibrium_residual_gradient(state, aux, 298.15, dlngamma_dc)
+        assert exact[row] == (own is not None)
+        if own is not None:
+            np.testing.assert_allclose(gradients[row], own, rtol=1e-12,
+                                       atol=1e-15 * np.max(np.abs(own)))
+
+
 def test_check_conservation_finds_isomerization_invariant(ab_components):
     rxn = MassActionReaction("A <-> B", kf=1.0, kr=1.0)
     model = ReactionModel(ab_components, [rxn])
