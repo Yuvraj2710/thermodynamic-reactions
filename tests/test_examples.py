@@ -13,7 +13,8 @@ import pytest
 import reactions as rx
 
 EXAMPLES = Path(__file__).resolve().parent.parent / "examples"
-NAMES = ["phosphate_ph_sweep", "enzyme_in_a_buffer", "temperature_cycle", "reactor_scale_up"]
+NAMES = ["phosphate_ph_sweep", "enzyme_in_a_buffer", "temperature_cycle", "reactor_scale_up",
+         "ph_standards"]
 
 
 def load(name):
@@ -177,6 +178,61 @@ def test_larger_vessels_run_hotter(example):
     assert cases["10 m³ plant"]["conversion"][-1] > 0.999
 
 
+# --- ph_standards ---------------------------------------------------------------
+
+def _at_25(case, key):
+    return case[key][case["t"] == 25.0][0]
+
+
+def test_every_standard_is_within_0_02_at_25_c(example):
+    _, results = example("ph_standards")
+    model = {label: _at_25(case, "model") for label, case in results.items()}
+    assert model == pytest.approx({"phosphate 1:1": 6.877, "phosphate 1:3.5": 7.421,
+                                   "Tris 1:3": 7.680, "KH2 citrate": 3.769}, abs=5e-4)
+    for label, case in results.items():
+        assert abs(model[label] - _at_25(case, "certified")) < 0.02
+
+
+def test_without_activities_phosphate_comes_out_0_33_high(example):
+    _, results = example("ph_standards")
+    for label in ("phosphate 1:1", "phosphate 1:3.5"):
+        case = results[label]
+        assert case["ideal at 25 °C"] - _at_25(case, "certified") == pytest.approx(0.33, abs=0.01)
+
+
+def test_tris_falls_with_temperature_as_its_standard_does(example):
+    _, results = example("ph_standards")
+    tris = results["Tris 1:3"]
+    assert tris["t"][[0, -1]] == pytest.approx([0.0, 50.0])
+    assert tris["certified"][-1] - tris["certified"][0] == pytest.approx(-1.401)
+    assert tris["model"][-1] - tris["model"][0] == pytest.approx(-1.404, abs=5e-4)
+    gap = tris["model"] - tris["certified"]
+    assert np.all((gap > -0.035) & (gap < -0.015))
+
+
+def test_phosphate_keeps_its_25_c_ph_at_every_temperature(example):
+    # common.phosphate_equilibria() has no reaction enthalpies, so nothing moves
+    # the model's phosphate with temperature while the standards fall.
+    _, results = example("ph_standards")
+    for label, at_5, at_50 in (("phosphate 1:1", -0.0745, 0.0438),
+                               ("phosphate 1:3.5", -0.0817, 0.0360)):
+        case = results[label]
+        assert np.ptp(case["model"]) < 1e-3
+        assert case["certified"][-1] - case["certified"][0] == pytest.approx(-0.118, abs=1e-3)
+        gap = case["model"] - case["certified"]
+        assert [gap[0], gap[-1]] == pytest.approx([at_5, at_50], abs=1e-4)
+
+
+def test_reading_mol_per_kg_as_mol_per_l_moves_the_ph_little(example):
+    # Water is lightest at 50 °C, 988.04 kg/m3, where concentrations fall 1.2 %
+    # short of the molalities.
+    module, _ = example("ph_standards")
+    for system, recipe, _ in module.STANDARDS.values():
+        model = module.build_model(system)
+        diluted = {name: 0.98804 * m for name, m in recipe.items()}
+        assert abs(module.ph(model, diluted, 323.15) - module.ph(model, recipe, 323.15)) < 0.002
+
+
 # --- every example --------------------------------------------------------------
 
 REPORTED = {
@@ -184,6 +240,7 @@ REPORTED = {
     "enzyme_in_a_buffer": "    200 mM     7.50   6.50   6.50",
     "temperature_cycle": "50 s at 310 K",
     "reactor_scale_up": "Adiabatic temperature rise: 35.9 K",
+    "ph_standards": "KH2 citrate           3.776    3.769      -0.007   3.947",
 }
 
 
