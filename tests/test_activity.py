@@ -1,18 +1,24 @@
+import warnings
+
 import numpy as np
 import pytest
 
+from reactions import common
 from reactions.activity import (
+    EPSILON_R_25C,
     ActivityCoefficientCustom,
     ActivityCoefficientDavies,
     ActivityCoefficientDebyeHuckel,
     ActivityCoefficientIdeal,
+    water_relative_permittivity,
 )
-from reactions.core import AuxiliaryState, State
+from reactions.core import AuxiliaryState, Component, Solvent, State
 from reactions.ionic_strength import (
     IonicStrengthBackground,
     IonicStrengthFixed,
     IonicStrengthIdeal,
 )
+from reactions.reactions import ReactionModel
 
 
 def _state_aux(I, T=298.15, n=1):
@@ -124,6 +130,78 @@ def test_debye_huckel_warns_far_from_reference_temperature():
     state, aux = _state_aux(I=50.0, T=340.0)
     with pytest.warns(UserWarning, match="298.15 K"):
         model.activity(state, aux, np.array([+1.0]))
+
+
+def test_davies_warns_far_from_reference_temperature():
+    model = ActivityCoefficientDavies()
+    state, aux = _state_aux(I=50.0, T=340.0)
+    with pytest.warns(UserWarning, match="298.15 K"):
+        model.activity(state, aux, np.array([+1.0]))
+
+
+# ── the permittivity of the solvent ───────────────────────────
+
+def _in_solvents(activity, *solvents):
+    """The activity model a ReactionModel of protons in these solvents uses."""
+    return ReactionModel([Component("H+", charge=+1), *solvents], [],
+                         activity_coefficient=activity).activity_model
+
+
+def _gamma(activity, T):
+    state, aux = _state_aux(I=150.0, T=T, n=2)
+    return activity.activity(state, aux, np.array([+1.0, -2.0]))
+
+
+@pytest.mark.parametrize("make", [ActivityCoefficientDavies, ActivityCoefficientDebyeHuckel])
+def test_activity_models_take_the_permittivity_of_water(make):
+    passed = make()
+    used = _in_solvents(passed, common.water)
+    given = make(epsilon_r=water_relative_permittivity)
+    for T in (278.15, 323.15):
+        assert _gamma(used, T) == pytest.approx(_gamma(given, T), rel=1e-14)
+    assert passed.epsilon_r is None        # the model passed in is left as it was
+
+
+def test_davies_a_in_water_rises_with_temperature():
+    # A ∝ (ε_r T)^-1.5, and ε_r T falls from 23966 K at 0 °C to 22591 K at 50 °C.
+    used = _in_solvents(ActivityCoefficientDavies(), common.water)
+    assert [used.A_at(273.15 + t) for t in (0.0, 25.0, 50.0)] == pytest.approx(
+        [0.4894, 0.509, 0.5347], abs=1e-4)
+
+
+@pytest.mark.parametrize("make", [ActivityCoefficientDavies, ActivityCoefficientDebyeHuckel])
+def test_in_water_the_coefficients_keep_their_25_c_values_at_25_c(make):
+    # The defaults are water's at 25 °C, where its permittivity is 78.30.
+    assert EPSILON_R_25C == pytest.approx(78.30, abs=5e-3)
+    used = _in_solvents(make(), common.water)
+    assert _gamma(used, 298.15) == pytest.approx(_gamma(make(), 298.15), rel=1e-14)
+
+
+def test_in_water_davies_does_not_warn():
+    used = _in_solvents(ActivityCoefficientDavies(), common.water)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _gamma(used, 340.0)
+
+
+def test_an_activity_models_own_permittivity_comes_first():
+    assert _in_solvents(ActivityCoefficientDavies(epsilon_r=60.0), common.water).epsilon_r == 60.0
+
+
+def test_no_permittivity_without_a_single_solvent_that_has_one():
+    # A mixture's permittivity is neither of its solvents', so it has to be given
+    # as epsilon_r.
+    cosolvent = Component("cosolvent", species=[
+        Solvent("S", molar_mass=0.046, density=790.0, relative_permittivity=25.0)])
+    plain_water = Component("water", species=[Solvent("H2O")])
+    for solvents in ((), (common.water, cosolvent), (plain_water,)):
+        assert _in_solvents(ActivityCoefficientDavies(), *solvents).epsilon_r is None
+
+
+def test_models_without_a_permittivity_are_used_as_passed():
+    for activity in (ActivityCoefficientIdeal(),
+                     ActivityCoefficientCustom(lambda s, a, z: np.ones(len(s.c)))):
+        assert _in_solvents(activity, common.water) is activity
 
 
 def test_debye_huckel_and_davies_agree_at_low_ionic_strength():

@@ -2,17 +2,32 @@
 
 from __future__ import annotations
 
+import copy
 import warnings
 from abc import ABC, abstractmethod
-from typing import Callable, Optional, Union
+from typing import Callable, Optional, Sequence, Union
 
 import numpy as np
 
-from .core import AuxiliaryState, State
+from .core import AuxiliaryState, Solvent, State
+
+
+def water_relative_permittivity(T: float) -> float:
+    """Relative permittivity of liquid water at T [K], from 0 to 100 °C.
+
+    Eq. (5) of Malmberg and Maryott, J. Res. Natl. Bur. Stand. 56, 1 (1956):
+    ε_r = 87.740 - 0.40008 t + 9.398e-4 t² - 1.410e-6 t³ with t in °C. It fits
+    their measurements within 0.01 and gives 78.30 at 25 °C.
+    """
+    t = T - 273.15
+    return 87.740 - 0.40008 * t + 9.398e-4 * t**2 - 1.410e-6 * t**3
 
 
 # Debye-Hückel constant A at 25°C for water
 A_DH_25C = 0.509  # (mol/L)^(-1/2) — note: I must be in mol/L for DH/Davies
+# The permittivity of water at 25 °C, which A_DH_25C and the default B belong to.
+# In a solvent of permittivity ε_r(T), A scales as (EPSILON_R_25C · 298.15 / (ε_r T))^1.5.
+EPSILON_R_25C = water_relative_permittivity(298.15)
 
 LN10 = np.log(10.0)
 # The slope of ln(gamma) in I grows like 1/sqrt(I) and is unbounded at I = 0.
@@ -21,14 +36,49 @@ LN10 = np.log(10.0)
 MIN_SLOPE_I_M = 1e-12
 TEMPERATURE_STEP = 1e-5  # relative temperature step for dε_r/dT by differences
 
+Permittivity = Union[float, Callable[[float], float]]
+"""A relative permittivity: a number, or a callable T [K] → ε_r."""
 
-def _dln_ratio_dT(epsilon_r: Union[float, Callable[[float], float]], T: float) -> float:
-    """d/dT of ln[(78.4 · 298.15) / (ε_r(T) T)], the ratio A and B are scaled by."""
+
+def _permittivity_ratio(epsilon_r: Permittivity, T: float) -> float:
+    """(EPSILON_R_25C · 298.15) / (ε_r(T) T): A scales as its 1.5 power and B as its root."""
+    eps = epsilon_r(T) if callable(epsilon_r) else epsilon_r
+    return (EPSILON_R_25C * 298.15) / (eps * T)
+
+
+def _dln_ratio_dT(epsilon_r: Permittivity, T: float) -> float:
+    """d/dT of ln _permittivity_ratio(ε_r, T), the ratio A and B are scaled by."""
     if not callable(epsilon_r):
         return -1.0 / T
     h = TEMPERATURE_STEP * T
     deps_dT = (epsilon_r(T + h) - epsilon_r(T - h)) / (2.0 * h)
     return -(1.0 / T + deps_dT / epsilon_r(T))
+
+
+def _warn_at_25_c_values(subject: str, T: float) -> None:
+    """Warn that a model without a permittivity keeps its 25 °C values away from 25 °C.
+
+    The message leaves T out, so a run through many temperatures warns once.
+    """
+    if abs(T - 298.15) > 5.0:
+        warnings.warn(
+            f"{subject} set for 298.15 K and used unchanged at other temperatures. For a "
+            "temperature correction, give the model a solvent with a relative_permittivity, "
+            "as common.water has, or the activity model an epsilon_r.",
+            stacklevel=4,
+        )
+
+
+def _with_solvent_permittivity(model, solvents: Sequence[Solvent]):
+    """model with the relative permittivity of its single solvent, unless it has its own."""
+    if model.epsilon_r is not None or len(solvents) != 1:
+        return model
+    epsilon_r = solvents[0].relative_permittivity
+    if epsilon_r is None:
+        return model
+    bound = copy.copy(model)
+    bound.epsilon_r = epsilon_r
+    return bound
 
 
 class ActivityCoefficientBase(ABC):
@@ -40,6 +90,13 @@ class ActivityCoefficientBase(ABC):
         charges: np.ndarray,
     ) -> np.ndarray:
         """Compute activity coefficients γ_i for all species."""
+
+    def in_solvent(self, solvents: Sequence[Solvent]) -> ActivityCoefficientBase:
+        """The model as a ReactionModel whose solvent species are `solvents` uses it.
+
+        A model that does not depend on the solvent returns itself.
+        """
+        return self
 
     def dlngamma_dI(
         self,
@@ -84,12 +141,15 @@ class ActivityCoefficientDebyeHuckel(ActivityCoefficientBase):
     Valid to roughly I ≈ 100 mol/m³ (0.1 mol/L).
 
     Parameters:
-        A: Debye-Hückel A parameter (default 0.509 at 25°C)
-        B: Debye-Hückel B parameter [1/m] (default 3.28e9 at 25°C)
+        A: Debye-Hückel A parameter (default 0.509, water at 25°C)
+        B: Debye-Hückel B parameter [1/m] (default 3.28e9, water at 25°C)
         a_ion: effective ion diameter [m] (typical ~3e-10)
-        epsilon_r: relative permittivity — float for constant, callable T→ε_r
-                   for temperature-dependent A. When given, A and B are
-                   recomputed at each evaluation temperature.
+        epsilon_r: relative permittivity of the solvent, a number or a callable
+                   T → ε_r. Left as None, a ReactionModel takes its solvent's,
+                   which common.water has. With a permittivity, A scales as
+                   (78.30 · 298.15 / (ε_r T))^1.5 and B as its square root,
+                   78.30 being water's at 25°C; without one they keep their
+                   25°C values at every temperature.
     """
 
     def __init__(
@@ -97,12 +157,20 @@ class ActivityCoefficientDebyeHuckel(ActivityCoefficientBase):
         A: float = A_DH_25C,
         B: float = 3.28e9,
         a_ion: float = 3.0e-10,
-        epsilon_r: Optional[Union[float, Callable[[float], float]]] = None,
+        epsilon_r: Optional[Permittivity] = None,
     ):
         self._A_default = A
         self._B_default = B
         self.a_ion = a_ion
         self.epsilon_r = epsilon_r
+
+    def in_solvent(self, solvents: Sequence[Solvent]) -> ActivityCoefficientDebyeHuckel:
+        """A copy with the permittivity of the single solvent, if this model has none.
+
+        A mixture of solvents lends none, since its permittivity is neither of
+        theirs: give it as epsilon_r.
+        """
+        return _with_solvent_permittivity(self, solvents)
 
     def A_at(self, T: float) -> float:
         """Debye-Hückel A parameter at temperature T, after any ε_r(T) correction."""
@@ -110,19 +178,11 @@ class ActivityCoefficientDebyeHuckel(ActivityCoefficientBase):
 
     def _get_A_B(self, T: float, warn: bool = True) -> tuple[float, float]:
         if self.epsilon_r is None:
-            if warn and abs(T - 298.15) > 5.0:
-                warnings.warn(
-                    f"Debye-Hückel A,B were set for 298.15 K but T={T:.1f} K. "
-                    "Consider providing epsilon_r for temperature correction.",
-                    stacklevel=3,
-                )
+            if warn:
+                _warn_at_25_c_values("Debye-Hückel A and B were", T)
             return self._A_default, self._B_default
-
-        eps = self.epsilon_r(T) if callable(self.epsilon_r) else self.epsilon_r
-        ratio = (78.4 * 298.15) / (eps * T)
-        A = self._A_default * ratio**1.5
-        B = self._B_default * ratio**0.5
-        return A, B
+        ratio = _permittivity_ratio(self.epsilon_r, T)
+        return self._A_default * ratio**1.5, self._B_default * ratio**0.5
 
     def activity(
         self,
@@ -162,29 +222,40 @@ class ActivityCoefficientDavies(ActivityCoefficientBase):
     Valid to roughly I ≈ 500 mol/m³ (0.5 mol/L).
 
     Parameters:
-        A: Debye-Hückel A parameter (default 0.509 at 25°C)
-        epsilon_r: relative permittivity — float or callable T→ε_r
-                   for temperature-dependent A. When given, A is recomputed.
+        A: Debye-Hückel A parameter (default 0.509, water at 25°C)
+        epsilon_r: relative permittivity of the solvent, a number or a callable
+                   T → ε_r. Left as None, a ReactionModel takes its solvent's,
+                   which common.water has. With a permittivity, A scales as
+                   (78.30 · 298.15 / (ε_r T))^1.5, 78.30 being water's at 25°C;
+                   without one it keeps its 25°C value at every temperature.
     """
 
     def __init__(
         self,
         A: float = A_DH_25C,
-        epsilon_r: Optional[Union[float, Callable[[float], float]]] = None,
+        epsilon_r: Optional[Permittivity] = None,
     ):
         self._A_default = A
         self.epsilon_r = epsilon_r
+
+    def in_solvent(self, solvents: Sequence[Solvent]) -> ActivityCoefficientDavies:
+        """A copy with the permittivity of the single solvent, if this model has none.
+
+        A mixture of solvents lends none, since its permittivity is neither of
+        theirs: give it as epsilon_r.
+        """
+        return _with_solvent_permittivity(self, solvents)
 
     def A_at(self, T: float) -> float:
         """Debye-Hückel A parameter at temperature T, after any ε_r(T) correction."""
         return self._get_A(T)
 
-    def _get_A(self, T: float) -> float:
+    def _get_A(self, T: float, warn: bool = True) -> float:
         if self.epsilon_r is None:
+            if warn:
+                _warn_at_25_c_values("Davies A was", T)
             return self._A_default
-        eps = self.epsilon_r(T) if callable(self.epsilon_r) else self.epsilon_r
-        ratio = (78.4 * 298.15) / (eps * T)
-        return self._A_default * ratio**1.5
+        return self._A_default * _permittivity_ratio(self.epsilon_r, T) ** 1.5
 
     def activity(
         self,
@@ -202,7 +273,7 @@ class ActivityCoefficientDavies(ActivityCoefficientBase):
 
     def dlngamma_dI(self, state: State, aux: AuxiliaryState, charges: np.ndarray) -> np.ndarray:
         # d/dI_M [s / (1 + s) - 0.3 I_M] with s = sqrt(I_M).
-        A = self._get_A(state.T)
+        A = self._get_A(state.T, warn=False)
         sqrt_I = np.sqrt(max(aux.I / 1000.0, MIN_SLOPE_I_M))
         shape = 1.0 / (2.0 * sqrt_I * (1.0 + sqrt_I) ** 2) - 0.3
         return -LN10 * A * charges**2 * shape / 1000.0
@@ -212,7 +283,7 @@ class ActivityCoefficientDavies(ActivityCoefficientBase):
         # ∂ln γ/∂T = 1.5 · d ln(ratio)/dT · ln γ.
         if self.epsilon_r is None:
             return np.zeros(len(state.c))
-        A = self._get_A(state.T)
+        A = self._get_A(state.T, warn=False)
         I_M = aux.I / 1000.0
         sqrt_I = np.sqrt(max(I_M, 0.0))
         ln_gamma = -LN10 * A * charges**2 * (sqrt_I / (1.0 + sqrt_I) - 0.3 * I_M)

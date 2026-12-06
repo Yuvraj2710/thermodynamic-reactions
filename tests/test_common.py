@@ -18,6 +18,30 @@ def test_water_reference_concentration():
     assert h2o.c_ref == pytest.approx(55509.3, rel=1e-4)
 
 
+# Table 2 of Malmberg and Maryott, J. Res. Natl. Bur. Stand. 56, 1 (1956): the
+# relative permittivity of water from their Eq. (5), against temperature [°C].
+WATER_PERMITTIVITY = {0: 87.740, 5: 85.763, 10: 83.832, 20: 80.103, 25: 78.304, 30: 76.546,
+                      40: 73.151, 50: 69.910, 60: 66.815, 70: 63.857, 80: 61.027, 90: 58.319,
+                      100: 55.720}
+
+
+def test_water_permittivity_follows_its_source():
+    # The coefficients of Eq. (5), as printed, give the table to 0.003. The
+    # equation itself fits the measurements within 0.01.
+    permittivity = common.water.species[0].relative_permittivity
+    for t, value in WATER_PERMITTIVITY.items():
+        assert permittivity(273.15 + t) == pytest.approx(value, abs=3e-3)
+
+
+def test_water_has_its_heat_capacity():
+    # 75.33 J/(mol·K) at 25 °C and 0.1 MPa (NIST Chemistry WebBook): pure water
+    # holds 4.18 MJ/(m³·K) for the energy balance.
+    h2o = common.water.species[0]
+    model = ReactionModel([common.water], [])
+    assert h2o.heat_capacity == pytest.approx(75.33)
+    assert model.volumetric_heat_capacity([h2o.c_ref]) == pytest.approx(4.18e6, rel=1e-3)
+
+
 def test_phosphate_has_four_protonation_forms():
     assert common.phosphate.n_species == 4
     assert common.phosphate.charges == [0, -1, -2, -3]

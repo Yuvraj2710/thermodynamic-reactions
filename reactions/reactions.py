@@ -10,7 +10,7 @@ import numpy as np
 from scipy.linalg import null_space
 
 from .activity import ActivityCoefficientBase, ActivityCoefficientIdeal
-from .core import AuxiliaryState, Component, State
+from .core import AuxiliaryState, Component, Solvent, State
 from .equilibrium import ENTHALPY_STEP, EquilibriumConstantBase, R
 from .ionic_strength import IonicStrengthBase, IonicStrengthIdeal
 from .rate_constants import RateConstantBase
@@ -515,6 +515,11 @@ class ConservationReport:
 class ReactionModel:
     """Assembles components, reactions, activity models, and ionic strength
     into a self-contained reaction system.
+
+    A Davies or Debye-Hückel model without an epsilon_r of its own takes the
+    relative permittivity of the model's solvent, when there is one solvent and
+    it has one, as common.water does. model.activity_model is then a copy that
+    carries it, and the model passed in is left as it was.
     """
 
     def __init__(
@@ -528,10 +533,11 @@ class ReactionModel:
         self.components = components
         self.reactions = reactions
         self.ionic_strength_model = ionic_strength or IonicStrengthIdeal()
-        self.activity_model = activity_coefficient or ActivityCoefficientIdeal()
         self.default_T = T
 
         self._build_species_map()
+        solvents = [sp for sp in self.species if isinstance(sp, Solvent)]
+        self.activity_model = (activity_coefficient or ActivityCoefficientIdeal()).in_solvent(solvents)
         for rxn in self.reactions:
             rxn.bind_species(self.species_names)
         self._build_stoichiometry_matrix()

@@ -21,6 +21,7 @@ import pytest
 
 import reactions as rx
 from reactions import common
+from reactions.activity import water_relative_permittivity
 
 h5py = pytest.importorskip("h5py")
 
@@ -229,8 +230,8 @@ def test_rapid_equilibrium_is_imposed_from_the_start():
 
 def test_matches_the_python_solver_through_the_exported_configuration():
     # The whole bridge: build the model in Python with van't Hoff and Arrhenius
-    # temperature dependence, export it, and check the solver's steady state against
-    # the Python equilibrium solver.
+    # temperature dependence and the Davies A of water at T, export it, and check the
+    # solver's steady state against the Python equilibrium solver.
     T = 320.0
     K_model = rx.EquilibriumConstantVantHoff(dH=-20e3, dS=-50.0)
 
@@ -240,7 +241,7 @@ def test_matches_the_python_solver_through_the_exported_configuration():
             [rx.ThermodynamicReaction("A <-> B-", mode=mode,
                                       equilibrium_constant=K_model, **kw)],
             ionic_strength=rx.IonicStrengthBackground(I_bg=150.0),
-            activity_coefficient=rx.ActivityCoefficientDavies(),
+            activity_coefficient=rx.ActivityCoefficientDavies(epsilon_r=water_relative_permittivity),
             T=T,
         )
         model.c_refs = np.array([1.0, 1.0])

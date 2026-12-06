@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Callable, Optional, Union
 
 import numpy as np
 
@@ -42,13 +42,19 @@ class Solute(Species):
 
 @dataclass
 class Solvent(Species):
-    """Raoult convention: a_i = γ_i * x_i, with c° = ρ / M."""
+    """Raoult convention: a_i = γ_i * x_i, with c° = ρ / M.
+
+    heat_capacity is molar, in J/(mol·K). relative_permittivity, a number or a
+    callable T [K] → ε_r, is what the Davies and Debye-Hückel models of a
+    ReactionModel scale their coefficients with when this is its only solvent.
+    """
 
     name: str
     charge: int = 0
     molar_mass: float = 0.018015
     density: float = 1000.0
     heat_capacity: Optional[float] = None
+    relative_permittivity: Optional[Union[float, Callable[[float], float]]] = None
 
     @property
     def c_ref(self) -> float:

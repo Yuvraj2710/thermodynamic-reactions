@@ -320,7 +320,7 @@ def test_kinetic_fluxes_match_each_reactions_own():
     # reaction and an equilibrium one are not. The states take in an absent
     # species, under an order of 0.5 where the slope is infinite, and one an
     # integrator has left slightly negative.
-    from reactions.activity import ActivityCoefficientDavies
+    from reactions.activity import ActivityCoefficientDavies, water_relative_permittivity
     from reactions.ionic_strength import IonicStrengthBackground
 
     class Doubled(MassActionReaction):
@@ -348,7 +348,7 @@ def test_kinetic_fluxes_match_each_reactions_own():
             ThermodynamicReaction("A <-> D", mode="equil", equilibrium_constant=EquilibriumConstant(3.0)),
         ],
         ionic_strength=IonicStrengthBackground(I_bg=100.0),
-        activity_coefficient=ActivityCoefficientDavies(),
+        activity_coefficient=ActivityCoefficientDavies(epsilon_r=water_relative_permittivity),
     )
     assert [batch.rows for batch in model._kinetic.batches] == [[0, 1, 2], [3, 4, 5]]
     assert [row for row, _ in model._kinetic.others] == [6, 7]

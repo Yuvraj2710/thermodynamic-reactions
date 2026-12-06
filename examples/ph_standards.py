@@ -21,11 +21,12 @@ At 25 °C the model is within 0.02 of all four: 6.877 for 6.864, 7.421 for
 7.416, 7.680 for 7.699 and 3.769 for 3.776. With ideal activities the phosphate
 standards come out 0.33 high.
 
-Away from 25 °C every buffer follows its reaction enthalpy and heat capacity.
-Tris falls by 1.406 from 0 to 50 °C where its standard falls by 1.401, staying
-0.017 to 0.023 low throughout. Both phosphate standards fall by 0.086 from 5 to
-50 °C against a certified 0.118: within 0.007 at 5 °C, the model is 0.033 (1:1)
-and 0.025 (1:3.5) high at 50 °C.
+Away from 25 °C every buffer follows its reaction enthalpy and heat capacity,
+and the Davies A the permittivity of water. Tris falls by 1.399 from 0 to 50 °C
+where its standard falls by 1.401, staying 0.018 to 0.021 low throughout. Both
+phosphate standards fall by 0.112 from 5 to 50 °C against a certified 0.118, so
+each stays within 0.004 of its difference at 25 °C: 0.011 to 0.017 high for
+1:1, and 0.004 to 0.009 for 1:3.5, inside the certificate's ±0.010.
 
 Run from the repository root:
 
@@ -168,7 +169,7 @@ def plot(results: dict, path: Path) -> None:
     gaps.set_xlabel("Temperature  [°C]")
     gaps.set_ylabel("Model − certified pH")
     gaps.set_title("Difference, ±0.010 shaded", loc="left")
-    gaps.legend(frameon=False, fontsize=8, loc="upper left")
+    gaps.legend(frameon=False, fontsize=8, loc="lower left", bbox_to_anchor=(0.0, 0.14))
 
     figure.savefig(path, dpi=150)
     plt.close(figure)

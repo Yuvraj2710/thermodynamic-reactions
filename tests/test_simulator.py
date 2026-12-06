@@ -7,6 +7,8 @@ from reactions.activity import (
     ActivityCoefficientDebyeHuckel,
     ActivityCoefficientIdeal,
 )
+from reactions import common
+from reactions.activity import water_relative_permittivity
 from reactions.simulator import to_simulator_reaction
 from reactions.core import Component
 from reactions.equilibrium import EquilibriumConstant, EquilibriumConstantVantHoff
@@ -26,7 +28,7 @@ from reactions.reactions import (
 )
 
 
-def _kinetic_model(**kwargs):
+def _kinetic_model(extra=(), **kwargs):
     A, B = Component("A"), Component("B")
     rxn = ThermodynamicReaction(
         "A <-> B",
@@ -34,7 +36,7 @@ def _kinetic_model(**kwargs):
         equilibrium_constant=EquilibriumConstant(4.0),
         rate_constant=RateConstantFixed(2000.0),
     )
-    return ReactionModel([A, B], [rxn], **kwargs)
+    return ReactionModel([A, B, *extra], [rxn], **kwargs)
 
 
 def test_exports_the_expected_field_set():
@@ -156,6 +158,22 @@ def test_davies_temperature_corrected_coefficient_is_exported():
     config = to_simulator_reaction(model, T=330.0)
     assert config["THERMO_DH_A"] != pytest.approx(0.509)
     assert config["THERMO_DH_A"] > 0.509  # lower permittivity raises A
+
+
+@pytest.mark.parametrize("make", [ActivityCoefficientDavies, ActivityCoefficientDebyeHuckel])
+def test_a_solution_in_water_exports_its_coefficients_at_the_temperature(make):
+    # The activity model takes the permittivity of common.water, so the exported
+    # coefficients are those at the operating temperature without epsilon_r.
+    def coefficients(model, T):
+        config = to_simulator_reaction(model, T=T)
+        return {key: value for key, value in config.items() if key.startswith("THERMO_DH_")}
+
+    in_water = _kinetic_model(extra=[common.water], activity_coefficient=make())
+    given = _kinetic_model(activity_coefficient=make(epsilon_r=water_relative_permittivity))
+    for T in (298.15, 323.15):
+        assert coefficients(in_water, T) == pytest.approx(coefficients(given, T), rel=1e-14)
+    assert coefficients(in_water, 298.15)["THERMO_DH_A"] == pytest.approx(0.509, rel=1e-14)
+    assert coefficients(in_water, 323.15)["THERMO_DH_A"] > 0.53
 
 
 def test_debye_huckel_exports_a_b_and_ion_size():

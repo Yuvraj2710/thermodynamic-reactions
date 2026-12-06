@@ -7,8 +7,14 @@ quantities for the ionization reactions of buffers", J. Phys. Chem. Ref. Data 31
 enthalpy changing as ΔrH° + ΔrCp°·(T - 298.15 K), as in the paper's Eq. (12).
 The paper's constants are on the molality scale; read here on the concentration
 scale (mol/L), a pKa moves by 0.001 at 25 °C and by 0.005 at 50 °C.
+
+Water carries its molar heat capacity at 25 °C, 75.33 J/(mol·K) (NIST Chemistry
+WebBook, 0.1 MPa), for the energy balance, and its relative permittivity from 0
+to 100 °C (Malmberg and Maryott, 1956), with which the Davies and Debye-Hückel
+models follow the temperature of a solution in water.
 """
 
+from .activity import water_relative_permittivity
 from .core import Component, Solute, Solvent
 from .equilibrium import pKa
 from .reactions import ThermodynamicReaction
@@ -17,7 +23,10 @@ from .reactions import ThermodynamicReaction
 # Common components
 # ──────────────────────────────────────────────
 
-water = Component("water", species=[Solvent("H2O", molar_mass=0.018015, density=1000.0)])
+water = Component("water", species=[
+    Solvent("H2O", molar_mass=0.018015, density=1000.0, heat_capacity=75.33,
+            relative_permittivity=water_relative_permittivity),
+])
 H_plus = Component("H+", charge=+1)
 OH_minus = Component("OH-", charge=-1)
 
