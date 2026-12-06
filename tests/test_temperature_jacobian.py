@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 import reactions as rx
+from reactions import common
 from reactions.core import Solute
 
 R = 8.314462618
@@ -168,6 +169,11 @@ def test_documented_flux_temperature_derivative():
 TEMPERATURE_CASES = {
     "Kirchhoff K, Davies ε(T)": (davies_acid_model(), [80.0, 20.0, 0.05]),
     "equilibrium row, Davies ε(T)": (davies_acid_model(mode="equil"), [80.0, 20.0, 0.05]),
+    "equilibrium row, Davies in common.water": (rx.ReactionModel(
+        [ACID, PROTON, common.water], [acid_reaction("equil")],
+        ionic_strength=rx.IonicStrengthBackground(I_bg=150.0),
+        activity_coefficient=rx.ActivityCoefficientDavies()),
+        [80.0, 20.0, 0.05, 55.5e3]),
     "equilibrium row, Debye-Hückel": (rx.ReactionModel(
         [ACID, PROTON], [acid_reaction("equil")], ionic_strength=rx.IonicStrengthBackground(I_bg=50.0),
         activity_coefficient=rx.ActivityCoefficientDebyeHuckel(epsilon_r=water_epsilon_r)),

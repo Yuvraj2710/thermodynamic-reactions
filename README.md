@@ -188,8 +188,9 @@ parts: `temperature_derivative` is the temperature column of the residual, which
 the coupled system and its Jacobian. The temperature
 derivatives are closed forms for Arrhenius and polynomial rate constants and for van't
 Hoff (with or without heat capacity) and polynomial equilibrium constants. They include
-the change in the activity coefficients when `epsilon_r` makes them temperature
-dependent. Tabulated constants and custom reactions or activity models are differenced.
+the change in the activity coefficients when the permittivity of the solvent makes them
+temperature dependent. Tabulated constants and custom reactions or activity models are
+differenced.
 
 ## Non-ideality
 
@@ -209,15 +210,18 @@ model = rx.ReactionModel(
 
 The ionic strength is resolved self-consistently: concentrations set `I`, `I` sets the
 activity coefficients, and those shift the equilibrium that determines the
-concentrations. `ActivityCoefficientDavies(epsilon_r=...)` makes the Debye-Hückel
-coefficient temperature dependent through the permittivity of the solvent.
+concentrations. The Davies and Debye-Hückel coefficients follow the temperature through
+the permittivity of the solvent. They take it from the model's solvent, as `common.water`
+provides, or from `epsilon_r=...`, which a mixture of solvents needs. Without either they
+keep their 25 °C values and warn when used more than 5 K away from 25 °C.
 
 `reactions.common` carries literature data for water autoionization, acetate, phosphate,
 citrate, Tris, HEPES and MOPS. Every buffer ionization comes with its pKa, reaction
 enthalpy and heat capacity at 25 °C from the review by Goldberg, Kishore and Lennen
-(J. Phys. Chem. Ref. Data 31, 231 (2002)), and water with its enthalpy, so a buffer
-drifts with temperature the way a real one does; the comparison with the pH standards
-below shows how closely.
+(J. Phys. Chem. Ref. Data 31, 231 (2002)), and water's autoionization with its enthalpy.
+Water itself has its heat capacity and its permittivity from 0 to 100 °C (Malmberg and
+Maryott, J. Res. Natl. Bur. Stand. 56, 1 (1956)). So a buffer drifts with temperature the
+way a real one does; the comparison with the pH standards below shows how closely.
 
 ## Running it inside a column simulation
 
@@ -329,9 +333,11 @@ standard from 0 to 50 °C and potassium dihydrogen citrate at 25 °C:
 
 At 25 °C the model is within 0.02 of all four standards, where ideal activities would put
 phosphate 0.33 too high. Away from 25 °C the reaction enthalpies and heat capacities move
-it with temperature: Tris follows its standard's fall of 1.40 pH units from 0 to 50 °C,
-staying 0.017 to 0.023 low, and phosphate falls by 0.086 between 5 and 50 °C where its
-standards fall by 0.118, so it is within 0.007 at 5 °C and up to 0.033 high at 50 °C.
+it with temperature, and the permittivity of water moves the Davies coefficient. Tris
+follows its standard's fall of 1.40 pH units from 0 to 50 °C, staying 0.018 to 0.021 low.
+Phosphate falls by 0.112 between 5 and 50 °C where its standards fall by 0.118, so each
+standard stays within 0.004 of its difference at 25 °C, and the 1:3.5 one inside the
+certificate's ±0.010 throughout.
 
 ## What is in here
 
@@ -365,7 +371,7 @@ reactions are added.
 
 ## Validation
 
-424 tests, including the reference cases:
+439 tests, including the reference cases:
 
 - `K = 4` with 1000 mol/m³ of A gives exactly 200/800
 - Davies `gamma(H+)` at `I = 150 mM`, 25 °C is 0.7600
@@ -376,15 +382,17 @@ reactions are added.
   hydrochloride, matches the root of its charge balance to 1e-8
 - every buffer in `reactions.common` has the pKa, reaction enthalpy and heat capacity of
   its source at 25 °C, and follows that source's temperature equation from 0 to 50 °C
+- the permittivity of `common.water` reproduces its source's table from 0 to 100 °C, and
+  in water the Davies and Debye-Hückel coefficients keep their 25 °C values at 25 °C
 - at 25 °C the NIST phosphate and Tris standards and potassium dihydrogen citrate come out
-  within 0.02 of their certified pH; from 0 to 50 °C Tris falls by 1.406 against its
-  standard's 1.401, and from 5 to 50 °C phosphate falls by 0.086 against 0.118
+  within 0.02 of their certified pH; from 0 to 50 °C Tris falls by 1.399 against its
+  standard's 1.401, and from 5 to 50 °C phosphate falls by 0.112 against 0.118
 - kinetic trajectories relax onto the independently solved equilibrium
 - conserved moieties from the null space match the expected mass balances
 - the analytic `ReactionModel.jacobian` matches finite differences of the residual to
   about 1e-9, activity coupling included
 - `temperature_derivative` and `energy_balance_jacobian` match finite differences to
-  about 1e-9, including the drift of the activity coefficients through `epsilon_r(T)`
+  about 1e-9, including the drift of the activity coefficients with the permittivity
 - the documented adiabatic run heats from 298.150 K to 302.327 K with c_B reaching
   873.74 mol/m³, and holds `ρCp·T + ΔH·c_B` constant to about 1e-15
 - with equilibrium-mode reactions the batch holds `ρCp·T + Σ h_i c_i` constant to the

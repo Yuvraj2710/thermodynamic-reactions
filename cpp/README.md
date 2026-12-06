@@ -120,7 +120,8 @@ temperature, and a column position is purely spatial. `THERMO_TEMPERATURE` is th
 configuration value, and the model does **not** apply van't Hoff or Arrhenius corrections
 itself. Resolve `K(T)` and `k_f(T)` before writing the configuration — the Python bridge
 does this — so there is one tested implementation of the thermodynamics rather than a
-second one in C++.
+second one in C++. The bridge writes `THERMO_DH_A` and `THERMO_DH_B` at that temperature
+too, from the permittivity of the model's solvent, which `common.water` provides.
 
 The model logs a warning if `THERMO_TEMPERATURE` is more than 5 K away from 25 °C while
 `THERMO_DH_A` is left at its 25 °C default, since the Debye-Hückel coefficient is itself

@@ -205,22 +205,27 @@ def test_tris_falls_with_temperature_as_its_standard_does(example):
     tris = results["Tris 1:3"]
     assert tris["t"][[0, -1]] == pytest.approx([0.0, 50.0])
     assert tris["certified"][-1] - tris["certified"][0] == pytest.approx(-1.401)
-    assert tris["model"][-1] - tris["model"][0] == pytest.approx(-1.406, abs=5e-4)
+    assert tris["model"][-1] - tris["model"][0] == pytest.approx(-1.399, abs=5e-4)
     gap = tris["model"] - tris["certified"]
-    assert [gap.max(), gap.min()] == pytest.approx([-0.017, -0.023], abs=5e-4)
+    assert [gap.max(), gap.min()] == pytest.approx([-0.018, -0.021], abs=5e-4)
 
 
-def test_phosphate_falls_with_temperature_short_of_its_standards(example):
-    # The reaction enthalpies and heat capacities in common.phosphate_equilibria()
-    # move the model's phosphate with temperature, by most of the standards' fall.
-    _, results = example("ph_standards")
-    for label, at_5, at_50 in (("phosphate 1:1", 0.0004, 0.0330),
-                               ("phosphate 1:3.5", -0.0067, 0.0251)):
+def test_phosphate_falls_with_temperature_as_its_standards_do(example):
+    # The reaction enthalpies and heat capacities in common.phosphate_equilibria(),
+    # and the Davies A following the permittivity of common.water, move the model's
+    # phosphate with temperature by 0.112 of the standards' 0.118. What is left of
+    # the difference is the one at 25 °C, to within 0.004.
+    module, results = example("ph_standards")
+    for label, change, at_5, at_50 in (("phosphate 1:1", -0.1123, 0.0107, 0.0167),
+                                       ("phosphate 1:3.5", -0.1125, 0.0035, 0.0088)):
         case = results[label]
         assert case["certified"][-1] - case["certified"][0] == pytest.approx(-0.118, abs=1e-3)
-        assert case["model"][-1] - case["model"][0] == pytest.approx(-0.086, abs=5e-4)
+        assert case["model"][-1] - case["model"][0] == pytest.approx(change, abs=1e-4)
         gap = case["model"] - case["certified"]
         assert [gap[0], gap[-1]] == pytest.approx([at_5, at_50], abs=1e-4)
+        assert np.max(np.abs(gap - gap[case["t"] == 25.0])) < 0.004
+    gap = results["phosphate 1:3.5"]["model"] - results["phosphate 1:3.5"]["certified"]
+    assert np.max(np.abs(gap)) < module.UNCERTAINTY
 
 
 def test_reading_mol_per_kg_as_mol_per_l_moves_the_ph_little(example):
