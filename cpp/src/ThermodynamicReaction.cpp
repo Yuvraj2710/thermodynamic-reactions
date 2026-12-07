@@ -98,7 +98,8 @@ namespace
 	{
 		Ideal = 0,        //!< gamma_i = 1
 		DebyeHueckel = 1, //!< Extended Debye-Hueckel, usable up to about 100 mol/m^3
-		Davies = 2        //!< Davies equation, usable up to about 500 mol/m^3
+		Davies = 2,       //!< Davies equation, usable up to about 500 mol/m^3
+		SIT = 3           //!< Specific ion interaction theory, usable up to about 3500 mol/m^3
 	};
 
 	constexpr double LN10 = 2.302585092994046;
@@ -106,6 +107,7 @@ namespace
 	constexpr double DefaultDebyeHueckelA = 0.509; //!< Water at 25 degC
 	constexpr double DefaultDebyeHueckelB = 3.28e9; //!< Water at 25 degC [1/m]
 	constexpr double DefaultIonDiameter = 3.0e-10;  //!< [m]
+	constexpr double DefaultSitBa = 1.5; //!< B a of the SIT Debye-Hueckel term [(kg/mol)^(1/2)]
 
 	/**
 	 * @brief Registers a matrix-valued parameter (row-major storage) with components as rows
@@ -130,8 +132,10 @@ namespace
 			return ActivityModel::DebyeHueckel;
 		if (name == "DAVIES")
 			return ActivityModel::Davies;
+		if (name == "SIT")
+			return ActivityModel::SIT;
 
-		throw InvalidParameterException("Unknown THERMO_ACTIVITY_MODEL " + name + " (expected IDEAL, DEBYE_HUECKEL or DAVIES)");
+		throw InvalidParameterException("Unknown THERMO_ACTIVITY_MODEL " + name + " (expected IDEAL, DEBYE_HUECKEL, DAVIES or SIT)");
 	}
 
 	template <typename T>
@@ -142,10 +146,11 @@ namespace
 
 	/**
 	 * @brief Evaluates the ionic strength dependent shape function of the activity model
-	 * @details Both supported models write @f$ \log_{10} \gamma_i = -A z_i^2 g(I) @f$ and
-	 *          differ only in @f$ g @f$. Davies uses @f$ \sqrt{I}/(1+\sqrt{I}) - 0.3 I @f$,
-	 *          extended Debye-Hueckel uses @f$ \sqrt{I}/(1+\kappa\sqrt{I}) @f$ with
-	 *          @f$ \kappa = B a @f$. The ionic strength is passed on a molar basis.
+	 * @details The supported models write @f$ \log_{10} \gamma_i = -A z_i^2 g(I) @f$, which SIT
+	 *          extends by its interaction sum, and differ in @f$ g @f$. Davies uses
+	 *          @f$ \sqrt{I}/(1+\sqrt{I}) - 0.3 I @f$, extended Debye-Hueckel and SIT use
+	 *          @f$ \sqrt{I}/(1+\kappa\sqrt{I}) @f$ with @f$ \kappa = B a @f$, which SIT sets
+	 *          to 1.5. The ionic strength is passed on a molar basis.
 	 * @param [in] model Activity model
 	 * @param [in] ionicStrengthMolar Ionic strength [mol/L]
 	 * @param [in] kappa Product of the Debye-Hueckel @f$ B @f$ and the ion diameter
@@ -259,7 +264,10 @@ namespace
  *            can describe a reaction that relaxes towards the wrong equilibrium.
  *          - The activity coefficients follow the local composition through the ionic
  *            strength @f$ I = I_{bg} + \tfrac12 \sum_i c_i z_i^2 @f$, which is what lets a
- *            reaction respond to a salt gradient travelling through the column.
+ *            reaction respond to a salt gradient travelling through the column. SIT adds
+ *            @f$ \sum_k \varepsilon_{ik} c_k / 1000 @f$ to @f$ \log_{10} \gamma_i @f$, the
+ *            interaction of each ion with those of opposite charge, which holds the
+ *            coefficients to a few mol/L of salt.
  *
  *          Reactions marked rapid (@c IS_KINETIC = 0) contribute the algebraic constraint
  *          @f$ \prod_i a_i^{e^f_i} - K^{-1} \prod_i a_i^{e^r_i} = 0 @f$ instead of a rate,
@@ -338,6 +346,7 @@ protected:
 	ActivityModel _activityModel;
 	double _dhA;             //!< Debye-Hueckel A parameter
 	double _dhKappa;         //!< Product of the Debye-Hueckel B parameter and the ion diameter
+	std::vector<double> _sitEpsilon; //!< SIT interaction coefficients, NCOMP x NCOMP row-major [kg/mol]
 	double _ionicStrengthBg; //!< Background ionic strength [mol/m^3]
 	double _temperature;     //!< Operating temperature [K], used to report activity model validity
 
@@ -387,11 +396,21 @@ protected:
 		const double ionDiameter = paramProvider.exists("THERMO_DH_A_ION") ? paramProvider.getDouble("THERMO_DH_A_ION") : DefaultIonDiameter;
 		_dhKappa = dhB * ionDiameter;
 
+		_sitEpsilon.assign(_nComp * _nComp, 0.0);
+		if (_activityModel == ActivityModel::SIT)
+		{
+			// The NEA keeps B a at 1.5 at every temperature and lets epsilon absorb the rest
+			_dhKappa = paramProvider.exists("THERMO_SIT_BA") ? paramProvider.getDouble("THERMO_SIT_BA") : DefaultSitBa;
+			_sitEpsilon = readInteractionMatrix(paramProvider, "THERMO_SIT_EPSILON");
+		}
+
 		if (_activityModel != ActivityModel::Ideal)
 		{
 			const bool chargedSpeciesPresent = std::any_of(_charge.begin(), _charge.end(),
 				[](double z) { return z != 0.0; });
-			if (!chargedSpeciesPresent)
+			const bool interactionsPresent = std::any_of(_sitEpsilon.begin(), _sitEpsilon.end(),
+				[](double e) { return e != 0.0; });
+			if (!chargedSpeciesPresent && !interactionsPresent)
 				LOG(Warning) << identifier() << ": an activity model is selected but THERMO_CHARGE is zero for every "
 					"component, so the activity coefficients stay at unity. Set the charge numbers to enable the correction.";
 
@@ -439,6 +458,33 @@ protected:
 			[sign](const active& v) { return std::max(0.0, sign * static_cast<double>(v)); });
 	}
 
+	/**
+	 * @brief Reads a symmetric NCOMP x NCOMP matrix of pair interaction coefficients
+	 * @details Required with SIT, since without it the model would reduce to Debye-Hueckel
+	 *          without saying so. A pair holds in both orders, so the matrix has to be symmetric.
+	 */
+	std::vector<double> readInteractionMatrix(IParameterProvider& paramProvider, const std::string& name) const
+	{
+		if (!paramProvider.exists(name))
+			throw InvalidParameterException("Field " + name + " is required by THERMO_ACTIVITY_MODEL SIT");
+
+		const std::vector<double> values = paramProvider.getDoubleArray(name);
+		if (values.size() != static_cast<std::size_t>(_nComp * _nComp))
+			throw InvalidParameterException("Expected " + name + " to have NCOMP^2 (" + std::to_string(_nComp * _nComp) + ") elements");
+
+		for (int i = 0; i < _nComp; ++i)
+		{
+			for (int k = i + 1; k < _nComp; ++k)
+			{
+				if (values[i * _nComp + k] != values[k * _nComp + i])
+					throw InvalidParameterException(name + " has to be symmetric, but elements (" + std::to_string(i) + ", "
+						+ std::to_string(k) + ") and (" + std::to_string(k) + ", " + std::to_string(i) + ") differ");
+			}
+		}
+
+		return values;
+	}
+
 	std::vector<double> readComponentArrayOrDefault(IParameterProvider& paramProvider, const std::string& name, double defaultValue) const
 	{
 		if (!paramProvider.exists(name))
@@ -477,18 +523,38 @@ protected:
 				ionicStrength += 0.5 * _charge[c] * _charge[c] * static_cast<ValueType>(y[c]);
 		}
 
-		// Debye-Hueckel and Davies are both formulated on a molar ionic strength
+		// Debye-Hueckel, Davies and SIT are all formulated on a molar ionic strength
 		const ValueType shape = activityShape<ValueType>(_activityModel, ionicStrength / 1000.0, _dhKappa);
 
 		for (unsigned int c = 0; c < nStates; ++c)
 		{
-			if (_charge[c] == 0.0)
+			if (_activityModel == ActivityModel::SIT)
+				gamma[c] = adExp(-LN10 * _dhA * _charge[c] * _charge[c] * shape + LN10 * interactionSum<ValueType>(c, nStates, y));
+			else if (_charge[c] == 0.0)
 				gamma[c] = 1.0;
 			else
 				gamma[c] = adExp(-LN10 * _dhA * _charge[c] * _charge[c] * shape);
 
 			activity[c] = gamma[c] * static_cast<ValueType>(y[c]) / _cRef[c];
 		}
+	}
+
+	/**
+	 * @brief The SIT interaction sum @f$ \sum_k \varepsilon_{ck} m_k @f$ of one component
+	 * @details The concentration [mol/m^3] stands in for the molality [mol/kg] as
+	 *          @f$ m_k = c_k / 1000 @f$, as the ionic strength does.
+	 */
+	template <typename ValueType, typename StateType>
+	ValueType interactionSum(unsigned int c, unsigned int nStates, StateType const* y) const
+	{
+		ValueType sum = 0.0;
+		for (unsigned int k = 0; k < nStates; ++k)
+		{
+			const double epsilon = _sitEpsilon[c * _nComp + k];
+			if (epsilon != 0.0)
+				sum += epsilon / 1000.0 * static_cast<ValueType>(y[k]);
+		}
+		return sum;
 	}
 
 	/**
@@ -544,7 +610,9 @@ protected:
 	 *              = k \left[ \frac{\partial P}{\partial a_k}\frac{\gamma_k}{c^\circ_k}
 	 *              + \frac{z_k^2}{2} P \sum_i e_i \frac{\partial \ln \gamma_i}{\partial I} \right] @f]
 	 *          The first term is the direct dependence, the second is the activity coupling that
-	 *          an ideal model does not have.
+	 *          an ideal model does not have. SIT adds
+	 *          @f$ k P \frac{\ln 10}{1000} \sum_i e_i \varepsilon_{ik} @f$, the coupling through
+	 *          its interaction sum.
 	 */
 	void fluxGradient(double* grad, unsigned int r, unsigned int nStates, double const* activity,
 		double const* gamma, double dShape, double kFwd, double kBwd, double* scratch) const
@@ -579,8 +647,23 @@ protected:
 			const double dActivity = gamma[c] / _cRef[c];
 			const double halfZ2 = 0.5 * _charge[c] * _charge[c];
 
-			const double dFwd = gradFwd[c] * dActivity + halfZ2 * couplingFwd;
-			const double dBwd = gradBwd[c] * dActivity + halfZ2 * couplingBwd;
+			double dFwd = gradFwd[c] * dActivity + halfZ2 * couplingFwd;
+			double dBwd = gradBwd[c] * dActivity + halfZ2 * couplingBwd;
+
+			if (_activityModel == ActivityModel::SIT)
+			{
+				// dln(gamma_i)/dc_c at fixed I is ln(10) * eps_ic / 1000
+				double interactionFwd = 0.0;
+				double interactionBwd = 0.0;
+				for (unsigned int i = 0; i < nStates; ++i)
+				{
+					const double epsilon = _sitEpsilon[i * _nComp + c];
+					interactionFwd += static_cast<double>(_expFwd.native(i, r)) * epsilon;
+					interactionBwd += static_cast<double>(_expBwd.native(i, r)) * epsilon;
+				}
+				dFwd += prodFwd * LN10 / 1000.0 * interactionFwd;
+				dBwd += prodBwd * LN10 / 1000.0 * interactionBwd;
+			}
 
 			grad[c] = kFwd * dFwd - kBwd * dBwd;
 		}

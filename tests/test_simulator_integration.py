@@ -107,7 +107,8 @@ def _write(f, prefix, obj):
 
 
 def run_simulation(model, output="unit_000/SOLUTION_BULK"):
-    """Runs a model through the simulator binary and returns one solution array."""
+    """Runs a model through the simulator binary and returns one solution array,
+    or one per name for a tuple of names."""
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "sim.h5"
         with h5py.File(path, "w") as f:
@@ -120,6 +121,8 @@ def run_simulation(model, output="unit_000/SOLUTION_BULK"):
         )
 
         with h5py.File(path, "r") as f:
+            if isinstance(output, tuple):
+                return tuple(np.array(f[f"/output/solution/{name}"]) for name in output)
             return np.array(f[f"/output/solution/{output}"])
 
 
@@ -259,6 +262,56 @@ def test_matches_the_python_solver_through_the_exported_configuration():
     assert out[-1, 1] == pytest.approx(expected["B-"], rel=1e-6)
 
 
+# ── SIT, for salt beyond the range of Davies ──────────────────
+
+def _sit_acetate(mode):
+    """Acetate in NaCl with SIT, its proton transfer kinetic or at equilibrium."""
+    kw = {"rate_constant": rx.RateConstantFixed(1.0)} if mode == "kinetic" else {}
+    return rx.ReactionModel(
+        [common.acetic_acid, common.H_plus,
+         rx.Component("Na+", charge=+1), rx.Component("Cl-", charge=-1)],
+        [rx.ThermodynamicReaction("HAc <-> Ac- + H+", mode=mode,
+                                  equilibrium_constant=rx.pKa(4.756), **kw)],
+        activity_coefficient=rx.ActivityCoefficientSIT(common.SIT_EPSILON),
+    )
+
+
+def test_sit_source_terms_match_the_python_model_in_2_molar_salt():
+    # A batch's time derivatives at its start are the reaction source terms
+    # themselves, so in 2 mol/L NaCl the solver's must be the Python model's. The
+    # batch then comes to rest at the Python solver's equilibrium.
+    model = _sit_acetate("kinetic")
+    start = {"HAc": 50.0, "Ac-": 50.0, "H+": 0.01, "Na+": 2050.0, "Cl-": 2000.0}
+    c0 = np.array([start[name] for name in model.species_names])
+    config = _batch_cstr(c0.size, c0.tolist(), rx.to_simulator_reaction(model))
+    config["return"]["unit_000"]["WRITE_SOLDOT_BULK"] = 1
+    rates, out = run_simulation(config, output=("unit_000/SOLDOT_BULK", "unit_000/SOLUTION_BULK"))
+
+    np.testing.assert_allclose(rates[0], -model.residual(c0, np.zeros(c0.size), 298.15),
+                               rtol=1e-12, atol=0.0)
+    expected = rx.solve_equilibrium(_sit_acetate("equil"), c0=start)
+    np.testing.assert_allclose(out[-1], [expected[name] for name in model.species_names], rtol=1e-6)
+
+
+def test_sit_analytic_jacobian_matches_automatic_differentiation():
+    # A <-> B+ + C-, with B+ and C- interacting as the ions of a concentrated salt
+    # do. Leaving the interaction term out of the analytic Jacobian makes the two
+    # runs differ by about 1e-10; with it they agree to round-off.
+    reaction = _thermo(
+        THERMO_STOICHIOMETRY=[-1.0, 1.0, 1.0],
+        THERMO_CREF=[1000.0, 1000.0, 1000.0],
+        THERMO_CHARGE=[0.0, 1.0, -1.0],
+        THERMO_ACTIVITY_MODEL="SIT",
+        THERMO_SIT_EPSILON=[0.0, 0.0, 0.0,
+                            0.0, 0.0, 0.15,
+                            0.0, 0.15, 0.0],
+    )
+    init = [2000.0, 500.0, 500.0]
+    analytic = run_simulation(_batch_cstr(3, init, reaction, analytic_jacobian=1))
+    autodiff = run_simulation(_batch_cstr(3, init, reaction, analytic_jacobian=0))
+    assert np.max(np.abs(analytic - autodiff)) < 1e-12
+
+
 # ── inside a column ───────────────────────────────────────────
 
 COLUMN_T_END = 3000.0
@@ -362,6 +415,30 @@ def test_rapid_equilibrium_holds_throughout_a_column_salt_gradient():
     # about -0.10 between the feed and the Davies minimum near I = 0.4 M.
     p_h = -np.log10(out[:, names.index("H+")] / rx.C_STANDARD)
     assert p_h.min() < p_h[0] - 0.09
+
+
+def test_rapid_equilibrium_with_sit_holds_through_a_salt_ramp_to_2_molar():
+    # Four times the range of Davies. Every outlet state is again an equilibrium of
+    # the Python solver. p[H] = pKa + log10(gamma(H+) gamma(Ac-)) at a 1:1 ratio, so
+    # it first falls with the Debye-Hückel term and then rises, from about 1 M, as
+    # the interactions of H+ with Cl- and of Ac- with Na+ take over.
+    model = _acetate_model(rx.ActivityCoefficientSIT(common.SIT_EPSILON))
+    config, c_feed = _acetate_column(model, salt_max=2000.0)
+    out = run_simulation(config, output="unit_001/SOLUTION_OUTLET")
+    names = model.species_names
+
+    # Held to the relative tolerance of 1e-8 on salt that reaches 2000 mol/m^3
+    acetate = out[:, names.index("HAc")] + out[:, names.index("Ac-")]
+    assert np.max(np.abs(acetate - (c_feed[0] + c_feed[1]))) < 1e-5
+
+    for row in out[::25]:
+        state = {name: max(float(c), 0.0) for name, c in zip(names, row)}
+        expected = rx.solve_equilibrium(model, c0=state)
+        assert expected["H+"] == pytest.approx(state["H+"], rel=1e-6)
+
+    p_h = -np.log10(out[:, names.index("H+")] / rx.C_STANDARD)
+    assert p_h.min() == pytest.approx(p_h[0] - 0.090, abs=0.005)
+    assert p_h[-1] == pytest.approx(p_h[0] + 0.094, abs=0.005)
 
 
 def test_the_column_example_agrees_between_finite_volumes_and_dg():

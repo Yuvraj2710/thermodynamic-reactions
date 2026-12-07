@@ -18,6 +18,7 @@ from .activity import (
     ActivityCoefficientDavies,
     ActivityCoefficientDebyeHuckel,
     ActivityCoefficientIdeal,
+    ActivityCoefficientSIT,
 )
 from .ionic_strength import (
     IonicStrengthBackground,
@@ -77,7 +78,7 @@ def to_simulator_reaction(model: ReactionModel, T: Optional[float] = None) -> di
         "THERMO_TEMPERATURE": float(T),
         "IS_KINETIC": is_kinetic,
     }
-    config.update(_activity_fields(model.activity_model, T))
+    config.update(_activity_fields(model.activity_model, T, model.species_names))
     config["THERMO_IONIC_STRENGTH_BG"] = float(
         _background_ionic_strength(model.ionic_strength_model)
     )
@@ -133,7 +134,8 @@ def _exponent_matrix(model: ReactionModel, attribute: str) -> list[float]:
     return _floats(np.column_stack(columns).flatten())
 
 
-def _activity_fields(activity_model: ActivityCoefficientBase, T: float) -> dict:
+def _activity_fields(activity_model: ActivityCoefficientBase, T: float,
+                     species_names: list[str]) -> dict:
     if isinstance(activity_model, ActivityCoefficientIdeal):
         return {"THERMO_ACTIVITY_MODEL": "IDEAL"}
 
@@ -152,9 +154,18 @@ def _activity_fields(activity_model: ActivityCoefficientBase, T: float) -> dict:
             "THERMO_DH_A_ION": float(activity_model.a_ion),
         }
 
+    if isinstance(activity_model, ActivityCoefficientSIT):
+        # ε as an NCOMP x NCOMP matrix in component order, row by row.
+        return {
+            "THERMO_ACTIVITY_MODEL": "SIT",
+            "THERMO_DH_A": float(activity_model.A_at(T)),
+            "THERMO_SIT_BA": float(activity_model.Ba),
+            "THERMO_SIT_EPSILON": _floats(activity_model.epsilon_matrix(species_names)),
+        }
+
     raise NotImplementedError(
         f"{type(activity_model).__name__} has no equivalent in the solver. The solver supports "
-        "IDEAL, DEBYE_HUECKEL and DAVIES; a custom activity model would have to be "
+        "IDEAL, DEBYE_HUECKEL, DAVIES and SIT; a custom activity model would have to be "
         "added to the C++ reaction model."
     )
 

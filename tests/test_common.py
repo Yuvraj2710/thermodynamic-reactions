@@ -52,6 +52,18 @@ def test_tris_forms_and_charges():
     assert common.tris.charges == [+1, 0]
 
 
+def test_sit_coefficients_pair_ions_of_unlike_charge_by_their_names_here():
+    # A misspelt name would be skipped without a word, so every name must be a
+    # species of this module or one of the salt ions; and SIT pairs a cation
+    # with an anion.
+    charges = {sp.name: sp.charge for comp in (common.H_plus, common.OH_minus, common.acetic_acid,
+                                               common.phosphate, common.citric_acid)
+               for sp in comp.species}
+    charges.update({"Na+": +1, "K+": +1, "Cl-": -1})
+    for name_i, name_k in common.SIT_EPSILON:
+        assert charges[name_i] * charges[name_k] < 0
+
+
 # ── published ionization data ─────────────────────────────────
 
 # Goldberg, Kishore & Lennen, J. Phys. Chem. Ref. Data 31, 231 (2002), Section 8:

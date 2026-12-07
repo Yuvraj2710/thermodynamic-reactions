@@ -64,6 +64,7 @@ from .activity import (
     ActivityCoefficientDavies,
     ActivityCoefficientDebyeHuckel,
     ActivityCoefficientIdeal,
+    ActivityCoefficientSIT,
 )
 from .rate_laws import BellModulator, CustomRate, HillRate, MichaelisMenten, ModulatedRate
 from .reactions import (
@@ -101,7 +102,7 @@ __all__ = [
     "RateConstantTabulated",
     # activity
     "ActivityCoefficientIdeal", "ActivityCoefficientDebyeHuckel",
-    "ActivityCoefficientDavies", "ActivityCoefficientCustom",
+    "ActivityCoefficientDavies", "ActivityCoefficientSIT", "ActivityCoefficientCustom",
     # rate laws
     "MichaelisMenten", "HillRate", "CustomRate", "ModulatedRate", "BellModulator",
     # reactions

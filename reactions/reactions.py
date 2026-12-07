@@ -69,7 +69,8 @@ class ReactionBase(ABC):
         """dφ/dc_k for every species, or None to have flux() differenced numerically.
 
         dlngamma_dc[i, k] is d ln(γ_i)/dc_k, the activity coupling through the
-        ionic strength, which the model works out once for all reactions.
+        ionic strength (and for SIT the interaction sum), which the model works
+        out once for all reactions.
         """
         return None
 
@@ -516,10 +517,10 @@ class ReactionModel:
     """Assembles components, reactions, activity models, and ionic strength
     into a self-contained reaction system.
 
-    A Davies or Debye-Hückel model without an epsilon_r of its own takes the
-    relative permittivity of the model's solvent, when there is one solvent and
-    it has one, as common.water does. model.activity_model is then a copy that
-    carries it, and the model passed in is left as it was.
+    A Davies, Debye-Hückel or SIT model without an epsilon_r of its own takes
+    the relative permittivity of the model's solvent, when there is one solvent
+    and it has one, as common.water does. model.activity_model is then a copy
+    that carries it, and the model passed in is left as it was.
     """
 
     def __init__(
@@ -680,11 +681,14 @@ class ReactionModel:
         return jac
 
     def _dlngamma_dc(self, state: State, aux: AuxiliaryState) -> np.ndarray:
-        """d ln(γ_i)/dc_k: the activity coupling through the ionic strength."""
+        """d ln(γ_i)/dc_k: the activity coupling through the ionic strength, and
+        for SIT also through the interaction sum."""
         dI_dc = self.ionic_strength_model.gradient(state.c, self.charges)
         dlngamma_dI = self.activity_model.dlngamma_dI(state, aux, self.charges)
         if dI_dc is not None and dlngamma_dI is not None:
-            return np.outer(dlngamma_dI, dI_dc)
+            coupling = np.outer(dlngamma_dI, dI_dc)
+            direct = self.activity_model.dlngamma_dc_at_fixed_I(state, aux, self.charges)
+            return coupling if direct is None else coupling + direct
         # A user-supplied model offers no derivative, so ln γ is differenced whole.
         return self._difference(lambda s, a: np.log(a.gamma), state.c, state.T)
 

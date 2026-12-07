@@ -215,6 +215,31 @@ the permittivity of the solvent. They take it from the model's solvent, as `comm
 provides, or from `epsilon_r=...`, which a mixture of solvents needs. Without either they
 keep their 25 °C values and warn when used more than 5 K away from 25 °C.
 
+Davies holds to an ionic strength of about 0.5 mol/L. `ActivityCoefficientSIT`, the
+specific ion interaction theory that the OECD Nuclear Energy Agency (NEA) uses for its
+thermochemical database, holds to about 3.5 mol/L. It adds to a Debye-Hückel term a sum
+over the other ions, `log10(γ_i) = -z_i² D + Σ_k ε(i,k) m_k`. `common.SIT_EPSILON` has the
+NEA's coefficients for H+, OH- and the ions of acetate, phosphate and citrate in sodium and
+potassium chloride, which apply to species named `"Na+"`, `"K+"` and `"Cl-"`:
+
+```python
+nacl = rx.ReactionModel(
+    components=[rx.Component("Na+", charge=+1), rx.Component("Cl-", charge=-1)],
+    reactions=[],
+    activity_coefficient=rx.ActivityCoefficientSIT(common.SIT_EPSILON),
+)
+gamma = nacl.make_aux(nacl.make_state({"Na+": 3000.0, "Cl-": 3000.0})).gamma
+print(f"{(gamma[0] * gamma[1]) ** 0.5:.3f}")   # 0.700
+```
+
+That is the mean activity coefficient of NaCl at 3 mol/kg, as the model reads `c / 1000`
+as the molality, a stand-in that is 2 % off in 1 mol/L NaCl and 6 % in 3 mol/L. Hamer and
+Wu measured 0.714 (J. Phys. Chem. Ref. Data 1, 1047 (1972)); Davies, far past its range,
+gives 1.37. The sum runs over the species of the model, so a salt medium has to be species
+of it: a background ionic strength enters the Debye-Hückel term alone. That term follows
+the temperature as Davies does, while `Ba` and `ε` keep their 25 °C values, as the NEA does
+with `Ba`.
+
 `reactions.common` carries literature data for water autoionization, acetate, phosphate,
 citrate, Tris, HEPES and MOPS. Every buffer ionization comes with its pKa, reaction
 enthalpy and heat capacity at 25 °C from the review by Goldberg, Kishore and Lennen
@@ -265,7 +290,7 @@ With Davies activities p[H] falls by about 0.10 as the ionic strength rises: the
 keeps its acid/base ratio while the activity coefficients of the ions drop, so the free
 proton concentration has to rise. With ideal activities the same column shows no salt
 effect at all. The upturn above 0.4 M is the Davies equation leaving its range of
-validity, not chemistry.
+validity, not chemistry; `ActivityCoefficientSIT` holds to about 3.5 M.
 
 Rapid equilibrium in a column needs `COLUMN_MODEL_1D` and an initial state already at
 equilibrium; [`cpp/README.md`][cpp-rapid-equilibrium] has the details. The column is
@@ -349,12 +374,12 @@ certificate's ±0.010 throughout.
 | `equilibrium` | fixed, van't Hoff, van't Hoff with heat capacity, polynomial, tabulated, custom, `pKa` |
 | `rate_constants` | fixed, Arrhenius, polynomial, tabulated |
 | `ionic_strength` | ideal, background, fixed |
-| `activity` | ideal, extended Debye-Hückel, Davies, custom |
+| `activity` | ideal, extended Debye-Hückel, Davies, SIT, custom |
 | `rate_laws` | Michaelis-Menten, Hill, custom; `ModulatedRate` with `BellModulator` for pH-dependent enzyme activity |
 | `reactions` | `MassActionReaction`, `ThermodynamicReaction`, `EnzymaticReaction`, `CustomReaction`, `ReactionModel` with `residual`, its analytic `jacobian` and `temperature_derivative`, `energy_balance_residual` / `energy_balance_jacobian`, and `energy_balance_rates` |
 | `solver` | `solve_equilibrium`, `simulate` with scipy's integrators or SUNDIALS IDA (`method="ida"`) |
 | `formulation` | `Solution`, turning a buffer recipe into initial and prescribed concentrations |
-| `common` | buffer systems with published thermodynamic data |
+| `common` | buffer systems with published thermodynamic data, and SIT coefficients for their ions in sodium and potassium chloride |
 | `analysis` | `speciation_fractions`, `solve_equilibrium_sweep` (proton activity held at 10^-pH), `buffer_capacity` per component |
 | `plots` | `setup_figure` and a colour-blind-safe `COLORS` palette; needs matplotlib, from the `plots` extra |
 | `simulator` | `to_simulator_reaction` |
@@ -372,7 +397,7 @@ reactions are added.
 
 ## Validation
 
-441 tests, including the reference cases:
+466 tests, including the reference cases:
 
 - `K = 4` with 1000 mol/m³ of A gives exactly 200/800
 - Davies `gamma(H+)` at `I = 150 mM`, 25 °C is 0.7600
@@ -385,13 +410,16 @@ reactions are added.
   its source at 25 °C, and follows that source's temperature equation from 0 to 50 °C
 - the permittivity of `common.water` reproduces its source's table from 0 to 100 °C, and
   in water the Davies and Debye-Hückel coefficients keep their 25 °C values at 25 °C
+- SIT gives the mean activity coefficients of NaCl and HCl that Hamer and Wu measured from
+  0.1 to 3 mol/kg to within 0.01 in log10, and its `A` in water follows the NEA's table from
+  0 to 50 °C to 0.002
 - at 25 °C the NIST phosphate and Tris standards and potassium dihydrogen citrate come out
   within 0.02 of their certified pH; from 0 to 50 °C Tris falls by 1.399 against its
   standard's 1.401, and from 5 to 50 °C phosphate falls by 0.112 against 0.118
 - kinetic trajectories relax onto the independently solved equilibrium
 - conserved moieties from the null space match the expected mass balances
 - the analytic `ReactionModel.jacobian` matches finite differences of the residual to
-  about 1e-9, activity coupling included
+  about 1e-9, activity coupling and SIT's interaction sum included
 - `temperature_derivative` and `energy_balance_jacobian` match finite differences to
   about 1e-9, including the drift of the activity coefficients with the permittivity
 - the documented adiabatic run heats from 298.150 K to 302.327 K with c_B reaching
@@ -424,7 +452,9 @@ its `MASS_ACTION_LAW` model in the ideal limit with `c_ref = 1`, analytic Jacobi
 automatic differentiation to ~1e-16, and steady states agreeing with the Python equilibrium
 solver through an exported configuration. In a column under a salt gradient, every outlet
 state is already an equilibrium of the Python solver at its own ionic strength, to within
-1e-9.
+1e-9. With SIT the source terms match Python's to 1e-12 in 2 M salt, and a column whose
+feed salt ramps to 2 M keeps every outlet state at the Python equilibrium to within 1e-9
+as well.
 
 ## Scope
 
