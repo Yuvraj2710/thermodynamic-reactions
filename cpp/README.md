@@ -12,6 +12,9 @@ a_i = gamma_i * c_i / c_ref,i
 Because `k_r` is always `k_f / K`, detailed balance holds by construction — it is not a
 property of a well-chosen parameter set that calibration can break.
 
+The reaction runs in the liquid, among the bound states of a particle type, or between the
+two, as on an ion exchanger; see [Liquid, bound states or both](#liquid-bound-states-or-both).
+
 ## Installing into a solver checkout
 
 ```sh
@@ -47,13 +50,18 @@ Set `TYPE` to `THERMODYNAMIC_REACTION`, or `EXT_THERMODYNAMIC_REACTION` to drive
 
 | Field | Shape | Default | Meaning |
 |-------|-------|---------|---------|
-| `THERMO_STOICHIOMETRY` | `n_comp * n_reac` | required | stoichiometric matrix, row-major, one row per component |
+| `THERMO_STOICHIOMETRY` | `n_comp * n_reac` | see below | stoichiometric matrix of the liquid, row-major, one row per component |
+| `THERMO_STOICHIOMETRY_SOLID` | `n_bound * n_reac` | see below | stoichiometric matrix of the bound states, row-major, one row per bound state |
 | `THERMO_KFWD` | `n_reac` | required | forward rate constant |
 | `THERMO_KEQ` | `n_reac` | required | equilibrium constant, must be positive |
 | `THERMO_EXPONENTS_FWD` | `n_comp * n_reac` | elementary | forward activity exponents |
 | `THERMO_EXPONENTS_BWD` | `n_comp * n_reac` | elementary | backward activity exponents |
+| `THERMO_EXPONENTS_FWD_SOLID` | `n_bound * n_reac` | elementary | forward activity exponents of the bound states |
+| `THERMO_EXPONENTS_BWD_SOLID` | `n_bound * n_reac` | elementary | backward activity exponents of the bound states |
 | `THERMO_CHARGE` | `n_comp` | `0` | charge number, used for ionic strength |
 | `THERMO_CREF` | `n_comp` | `1000` | reference concentration [mol/m^3], must be positive |
+| `THERMO_CREF_SOLID` | `n_bound` | `1000` | reference concentration of the bound states [mol/m^3 solid], must be positive |
+| `THERMO_PHASE_RATIO` | scalar | required across the phases | liquid volume per solid volume, `beta` |
 | `THERMO_ACTIVITY_MODEL` | string | `IDEAL` | `IDEAL`, `DEBYE_HUECKEL`, `DAVIES` or `SIT` |
 | `THERMO_DH_A` | scalar | `0.509` | Debye-Hückel `A` [L^0.5/mol^0.5] |
 | `THERMO_DH_B` | scalar | `3.28e9` | Debye-Hückel `B` [1/m], `DEBYE_HUECKEL` only |
@@ -78,6 +86,8 @@ log10(gamma_i) = -A * z_i^2 * sqrt(I) / (1 + Ba * sqrt(I))  +  sum_k eps_ik * c_
 with `I` in mol/L and `c_k / 1000` standing in for the molality. The sum runs over the
 components, so the ions of a salt medium count only as components; a background ionic
 strength enters the Debye-Hückel term alone.
+
+`n_bound` is the number of bound states of the particle type, all components together.
 
 With `IS_KINETIC = 0` the reaction becomes an algebraic constraint and the solver's
 conserved moiety reformulation takes over; `THERMO_KFWD` then cancels out of the constraint
@@ -130,6 +140,67 @@ reaction = {
 The Python package in this repository generates exactly this group from a declarative
 model, resolving any temperature dependence first — see `reactions.to_simulator_reaction`.
 
+## Liquid, bound states or both
+
+The stoichiometries given decide where the reaction runs:
+
+| Given | The reaction runs | Group |
+|-------|-------------------|-------|
+| `THERMO_STOICHIOMETRY` | in the liquid | `liquid_reaction_XXX` of the unit or of a particle type |
+| `THERMO_STOICHIOMETRY_SOLID` | among the bound states of a particle type | `solid_reaction_XXX` |
+| both | between a particle type's liquid and its bound states | `cross_phase_reaction_XXX` |
+
+The solver does not tell a reaction which group it sits in, so the group has to match the
+fields as in the table; the docstring of `to_simulator_reaction` says which group its result
+is for.
+
+The rows are the components followed by the bound states, in the solver's order: component
+by component, as `NBOUND` counts them. A bound state has an ideal activity,
+`a_j = q_j / q_ref,j` with `q_ref` from `THERMO_CREF_SOLID`, and no part in the ionic
+strength, which is that of the liquid. With bound states alone `THERMO_ACTIVITY_MODEL` has to
+be `IDEAL`.
+
+Across the phases the rate `phi` is per liquid volume, while a bound state is held per solid
+volume. The liquid rows get `nu_i * phi` and the bound rows `beta * nu_j * phi`, with `beta`
+from `THERMO_PHASE_RATIO`, so that the moles the liquid gives up are the moles the bound
+states take up. In the pores of a particle `beta = eps_p / (1 - eps_p)`; in a stirred tank
+whose particles are in rapid equilibrium with its liquid (`HAS_FILM_DIFFUSION = 0`) it is
+`V_l / (V_s * d_j)`, from `INIT_LIQUID_VOLUME`, `CONST_SOLID_VOLUME` and
+`PAR_TYPE_VOLFRAC`, for as long as the liquid volume stays where it started. Among the
+bound states alone both sides of the balance are in the solid, and no ratio enters.
+
+The solver imposes rapid equilibrium in the liquid only, so with
+`THERMO_STOICHIOMETRY_SOLID` every reaction has to be kinetic. A large `THERMO_KFWD` relaxes
+onto the same equilibrium, as above.
+
+`Ca2+ + 2 RNa <-> R2Ca + 2 Na+` on an ion exchanger with `eps_p = 0.75`, where the
+components are Na+, Ca2+ and Cl- and `NBOUND = [1, 1, 0]` makes RNa and R2Ca the bound
+states:
+
+```python
+particle["NREAC_CROSS_PHASE"] = 1
+particle["cross_phase_reaction_000"] = {
+    "TYPE": "THERMODYNAMIC_REACTION",
+    "THERMO_STOICHIOMETRY": [2.0, -1.0, 0.0],
+    "THERMO_STOICHIOMETRY_SOLID": [-2.0, 1.0],
+    "THERMO_KFWD": [1e6],
+    "THERMO_KEQ": [4.0],
+    "THERMO_CHARGE": [1.0, 2.0, -1.0],
+    "THERMO_CREF_SOLID": [3000.0, 3000.0],
+    "THERMO_PHASE_RATIO": 3.0,
+    "THERMO_ACTIVITY_MODEL": "DAVIES",
+}
+```
+
+`THERMO_CREF_SOLID` is `beta * 1000` here because the Python model this came from holds the
+sites per liquid volume; `to_simulator_reaction(model, bound=["RNa", "R2Ca"],
+phase_ratio=3.0)` writes the group from it.
+
+In `COLUMN_MODEL_1D` with FV and the arrow-head optimisation on, the default for FV, any
+reaction of bound states, the solver's own `MASS_ACTION_LAW` included, makes a run several
+times slower with the analytic Jacobian than with automatic differentiation. With
+`FV_ARROW_HEAD_OPTIMIZATION = 0` both take the same time.
+
 ## Temperature
 
 The transport solver has no energy balance: its reaction residual signature carries no
@@ -156,10 +227,17 @@ temperature dependent.
   `dI / d c_k = z_k^2 / 2`. With `SIT` it also carries the interaction sum,
   `d ln(gamma_i) / d c_k = ln(10) * eps_ik / 1000` at fixed `I`.
   `tests/test_simulator_integration.py` checks it against the solver's own automatic
-  differentiation on a monovalent and a higher-order multivalent reaction, and with `SIT`
-  on a reaction whose product ions interact.
-- Reactions are evaluated in the liquid phase. The combined liquid/solid entry points are
-  present but inert, so the model is used as `liquid_reaction_XXX`.
+  differentiation on a monovalent and a higher-order multivalent reaction, with `SIT`
+  on a reaction whose product ions interact, and across the phases on an ion exchange with
+  `DAVIES` and with `SIT`.
+- The three phases share one implementation of the flux and its Jacobian, over the
+  components followed by the bound states; a bound state differs only in having no charge
+  and no interaction coefficients. The solver passes a reaction among bound states the
+  bound states alone, and a reaction across the phases the liquid and the bound states
+  separately, each with its own residual and Jacobian rows.
+- A parameter sensitivity names a row of `THERMO_STOICHIOMETRY_SOLID` by component and bound
+  state. The model maps those to rows itself, since the solver's helper for it miscounts
+  when a component has no bound states or more than one.
 
 ## License
 

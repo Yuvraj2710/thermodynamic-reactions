@@ -261,6 +261,23 @@ unit["liquid_reaction_000"] = rx.to_simulator_reaction(model, T=310.0)
 
 Component order in the solver's unit operation must match `model.species_names`.
 
+Species on a resin, such as the sites of an ion exchanger, are bound states of a particle
+type instead. Name them in `bound`, and give `phase_ratio`, the liquid volume per solid
+volume, which is `ε_p/(1 − ε_p)` in the pores of a particle:
+
+```python
+particle = config["model"]["unit_001"]["particle_type_000"]
+particle["NREAC_CROSS_PHASE"] = 1
+particle["cross_phase_reaction_000"] = rx.to_simulator_reaction(
+    exchange, bound=["RNa", "R2Ca"], phase_ratio=0.75 / 0.25)
+```
+
+Here the model holds the bound species per liquid volume, so that its own batch keeps its
+balances, and the export converts them to the solid volume of the solver. With every
+species bound, the result is a reaction among the bound states, for a `solid_reaction_000`
+group. Bound species carry no charge and have ideal activities, and their reactions are
+kinetic, since the solver imposes rapid equilibrium in the liquid only.
+
 The transport solver has no energy balance, so temperature is a configuration value there
 rather than a state variable. All temperature dependence is therefore resolved on this side
 and handed over as plain numbers, which keeps one tested implementation of the
@@ -397,7 +414,7 @@ reactions are added.
 
 ## Validation
 
-466 tests, including the reference cases:
+486 tests, including the reference cases:
 
 - `K = 4` with 1000 mol/m³ of A gives exactly 200/800
 - Davies `gamma(H+)` at `I = 150 mM`, 25 °C is 0.7600
@@ -454,7 +471,11 @@ solver through an exported configuration. In a column under a salt gradient, eve
 state is already an equilibrium of the Python solver at its own ionic strength, to within
 1e-9. With SIT the source terms match Python's to 1e-12 in 2 M salt, and a column whose
 feed salt ramps to 2 M keeps every outlet state at the Python equilibrium to within 1e-9
-as well.
+as well. On the bound phase, a reaction among bound states relaxes at its analytic rate to
+1e-8. Calcium exchanging for sodium on a resin has the Python model's source terms to 1e-12
+and comes to rest at its equilibrium to 1e-10, with Davies and with SIT in 1 M salt, while
+the analytic Jacobian matches automatic differentiation to 1e-11. In a column the same
+exchange loads the resin to the Python equilibrium, and the balances close to 1e-6.
 
 ## Scope
 

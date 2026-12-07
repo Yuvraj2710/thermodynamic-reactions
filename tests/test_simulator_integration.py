@@ -78,7 +78,8 @@ def _batch_cstr(ncomp, init_c, reaction, analytic_jacobian=1):
 
 def _is_group(key):
     return (key in GROUP_KEYS or key.startswith("unit_") or key.startswith("sec_")
-            or key.startswith("switch_") or "reaction_" in key)
+            or key.startswith("switch_") or key.startswith("particle_type_")
+            or "reaction_" in key)
 
 
 def _write(f, prefix, obj):
@@ -478,3 +479,201 @@ def test_ideal_column_shows_no_salt_effect():
 
     h = out[:, model.species_names.index("H+")]
     assert np.ptp(h) / h[0] < 1e-9
+
+
+# ── on the bound phase ────────────────────────────────────────
+
+V_LIQUID, V_SOLID = 1e-3, 1.7e-3
+TANK_PHASE_RATIO = V_LIQUID / V_SOLID
+TANK_OUTPUT = ("unit_000/SOLUTION_BULK", "unit_000/SOLUTION_SOLID",
+               "unit_000/SOLDOT_BULK", "unit_000/SOLDOT_SOLID")
+
+
+def _tank_with_resin(init_c, nbound, init_q, phase, reaction, analytic_jacobian=1):
+    """A closed tank whose particles are in rapid equilibrium with its liquid. The
+    reaction runs among their bound states (phase "solid") or between those and the
+    liquid ("cross_phase")."""
+    config = _batch_cstr(len(init_c), init_c, reaction, analytic_jacobian)
+    unit = config["model"]["unit_000"]
+    del unit["NREAC_LIQUID"], unit["liquid_reaction_000"]
+    unit.update({
+        "INIT_LIQUID_VOLUME": V_LIQUID, "CONST_SOLID_VOLUME": V_SOLID, "NPARTYPE": 1,
+        "particle_type_000": {
+            "NBOUND": nbound, "HAS_FILM_DIFFUSION": False, "INIT_CS": init_q,
+            f"NREAC_{phase.upper()}": 1, f"{phase}_reaction_000": reaction,
+        },
+    })
+    config["return"]["unit_000"].update(
+        {"WRITE_SOLUTION_SOLID": 1, "WRITE_SOLDOT_BULK": 1, "WRITE_SOLDOT_SOLID": 1})
+    return config
+
+
+def test_a_reaction_among_bound_states_relaxes_at_its_first_order_rate():
+    # B1 <-> B2 on the resin, exported from a model of the two alone. With a = q/1000
+    # the rate is (kf/1000)(q1 - q2/K), so q1 relaxes at (kf/1000)(1 + 1/K) onto the
+    # share 1/(1 + K) of the total, and the liquid is left as it was.
+    model = rx.ReactionModel([rx.Component("B1"), rx.Component("B2")], [rx.ThermodynamicReaction(
+        "B1 <-> B2", mode="kinetic", equilibrium_constant=rx.EquilibriumConstant(3.0),
+        rate_constant=rx.RateConstantFixed(500.0))])
+    config = _tank_with_resin([2.0, 0.5], [1, 1], [1.5, 0.25], "solid",
+                              rx.to_simulator_reaction(model, bound=["B1", "B2"]))
+    c, q, _, _ = run_simulation(config, output=TANK_OUTPUT)
+
+    t = np.linspace(0.0, T_END, N_TIMES)
+    q1_end = 1.75 / (1.0 + 3.0)
+    expected = q1_end + (1.5 - q1_end) * np.exp(-0.5 * (1.0 + 1.0 / 3.0) * t)
+    assert np.max(np.abs(q[:, 0] - expected)) < 1e-8
+    assert np.max(np.abs(q.sum(axis=1) - 1.75)) < 1e-12
+    assert np.max(np.abs(c - c[0])) < 1e-12
+
+
+EXCHANGE_BOUND = ["RNa", "R2Ca"]
+EXCHANGE_CASES = pytest.mark.parametrize("activity, start", [
+    (rx.ActivityCoefficientDavies(),
+     {"Na+": 10.0, "Ca2+": 20.0, "Cl-": 50.0, "RNa": 100.0, "R2Ca": 0.0}),
+    (rx.ActivityCoefficientSIT({("Na+", "Cl-"): 0.03, ("Ca2+", "Cl-"): 0.14}),
+     {"Na+": 1000.0, "Ca2+": 20.0, "Cl-": 1040.0, "RNa": 100.0, "R2Ca": 0.0}),
+], ids=["Davies", "SIT in 1 M salt"])
+
+
+def _exchange(mode, activity):
+    """Ca2+ + 2 RNa <-> R2Ca + 2 Na+ between a solution and the sites of an ion exchanger.
+
+    Davies and SIT give Ca2+ another activity coefficient than Na+ squared, so unlike
+    an exchange of two monovalent ions this one depends on the activity model.
+    """
+    rate = {"rate_constant": rx.RateConstantFixed(1e6)} if mode == "kinetic" else {}
+    return rx.ReactionModel(
+        [rx.Component("Na+", charge=+1), rx.Component("Ca2+", charge=+2),
+         rx.Component("Cl-", charge=-1), rx.Component("RNa"), rx.Component("R2Ca")],
+        [rx.ThermodynamicReaction("Ca2+ + 2 RNa <-> R2Ca + 2 Na+", mode=mode,
+                                  equilibrium_constant=rx.EquilibriumConstant(4.0), **rate)],
+        activity_coefficient=activity,
+    )
+
+
+def _exchange_tank(model, start, analytic_jacobian=1):
+    """The model's batch in a tank. Python holds the sites per liquid volume, c, and
+    the tank per solid volume, q = beta c."""
+    c0 = np.array([start[name] for name in model.species_names])
+    reaction = rx.to_simulator_reaction(model, bound=EXCHANGE_BOUND, phase_ratio=TANK_PHASE_RATIO)
+    config = _tank_with_resin(c0[:3].tolist(), [1, 1, 0], (TANK_PHASE_RATIO * c0[3:]).tolist(),
+                              "cross_phase", reaction, analytic_jacobian)
+    return c0, config
+
+
+@EXCHANGE_CASES
+def test_ion_exchange_across_the_phases_matches_the_python_model(activity, start):
+    # The tank's rates at the start are the Python model's, those of the bound states
+    # scaled by beta = V_l / V_s, and it comes to rest at the Python equilibrium with
+    # sodium, calcium and the sites all conserved.
+    model = _exchange("kinetic", activity)
+    c0, config = _exchange_tank(model, start)
+    c, q, c_dot, q_dot = run_simulation(config, output=TANK_OUTPUT)
+
+    rates = -model.residual(c0, np.zeros(c0.size), 298.15)
+    np.testing.assert_allclose(c_dot[0], rates[:3], rtol=1e-12, atol=1e-12 * np.abs(rates).max())
+    np.testing.assert_allclose(q_dot[0], TANK_PHASE_RATIO * rates[3:], rtol=1e-12)
+
+    expected = rx.solve_equilibrium(_exchange("equil", activity), c0=start)
+    np.testing.assert_allclose(c[-1], [expected[name] for name in ("Na+", "Ca2+", "Cl-")], rtol=1e-10)
+    np.testing.assert_allclose(q[-1] / TANK_PHASE_RATIO, [expected[name] for name in EXCHANGE_BOUND],
+                               rtol=1e-10)
+
+    for liquid, bound in ((c[:, 0], q[:, 0]), (c[:, 1], q[:, 1])):
+        moles = liquid * V_LIQUID + bound * V_SOLID
+        assert np.ptp(moles) < 1e-12 * moles[0]
+    sites = q[:, 0] + 2.0 * q[:, 1]
+    assert np.ptp(sites) < 1e-12 * sites[0]
+
+
+@EXCHANGE_CASES
+def test_analytic_jacobian_across_the_phases_matches_automatic_differentiation(activity, start):
+    # Leaving beta out of the bound rows of the analytic Jacobian moves the two runs
+    # apart by 3e-9 with Davies and by 1.5e-8 with SIT. With it they agree to 1e-12.
+    model = _exchange("kinetic", activity)
+    output = ("unit_000/SOLUTION_BULK", "unit_000/SOLUTION_SOLID")
+    analytic = run_simulation(_exchange_tank(model, start, analytic_jacobian=1)[1], output=output)
+    autodiff = run_simulation(_exchange_tank(model, start, analytic_jacobian=0)[1], output=output)
+    for a, b in zip(analytic, autodiff):
+        assert np.max(np.abs(a - b)) < 1e-11
+
+
+def test_ion_exchange_in_a_column_loads_the_resin_to_equilibrium_and_closes_the_balances():
+    # Resin in its sodium form takes up calcium from a feed in NaCl until the outlet is
+    # the feed. Every cell's resin then holds the Python equilibrium with the feed,
+    # with beta = eps_p / (1 - eps_p) for the pores, and what went in less what came
+    # out is what the column gained, in its bulk liquid, pores and resin.
+    eps_c, eps_p, flow, area, length = 0.4, 0.75, 4e-8, 1e-4, 0.1
+    beta, sites = eps_p / (1.0 - eps_p), 200.0
+    t_end, n_times = 3000.0, 1001
+    feed, init_c = [50.0, 5.0, 60.0], [50.0, 0.0, 50.0]
+    activity = rx.ActivityCoefficientDavies()
+
+    def section():
+        return {"CONST_COEFF": feed, "LIN_COEFF": [0.0] * 3,
+                "QUAD_COEFF": [0.0] * 3, "CUBE_COEFF": [0.0] * 3}
+
+    config = {
+        "model": {
+            "NUNITS": 3,
+            "connections": {"NSWITCHES": 1, "switch_000": {
+                "SECTION": 0, "CONNECTIONS": [0, 1, -1, -1, flow, 1, 2, -1, -1, flow]}},
+            "solver": {"GS_TYPE": 1, "MAX_KRYLOV": 0, "MAX_RESTARTS": 10, "SCHUR_SAFETY": 1e-8},
+            "unit_000": {"UNIT_TYPE": "INLET", "NCOMP": 3,
+                         "INLET_TYPE": "PIECEWISE_CUBIC_POLY", "sec_000": section()},
+            "unit_001": {
+                "UNIT_TYPE": "COLUMN_MODEL_1D", "NCOMP": 3,
+                "GEOMETRY": "AXIAL_FLOW_CYLINDER", "FORWARD_FLOW": 1,
+                "BED_LENGTH": length, "CROSS_SECTION_AREA": area, "COL_POROSITY": eps_c,
+                "COL_DISPERSION": 1e-7, "INIT_C": init_c, "NPARTYPE": 1,
+                "USE_ANALYTIC_JACOBIAN": 1,
+                "particle_type_000": {
+                    "HAS_FILM_DIFFUSION": True, "HAS_PORE_DIFFUSION": False,
+                    "PAR_POROSITY": eps_p, "PAR_RADIUS": 4.5e-5, "FILM_DIFFUSION": [1e-5] * 3,
+                    "NBOUND": [1, 1, 0], "INIT_CP": init_c, "INIT_CS": [sites, 0.0],
+                    "NREAC_CROSS_PHASE": 1,
+                    "cross_phase_reaction_000": rx.to_simulator_reaction(
+                        _exchange("kinetic", activity), bound=EXCHANGE_BOUND, phase_ratio=beta),
+                },
+                "discretization": {
+                    "SPATIAL_METHOD": "FV", "NCOL": 20, "RECONSTRUCTION": "WENO",
+                    "USE_ANALYTIC_JACOBIAN": 1, "GS_TYPE": 1, "MAX_KRYLOV": 0,
+                    "MAX_RESTARTS": 10, "SCHUR_SAFETY": 1e-8,
+                    "weno": {"BOUNDARY_MODEL": 0, "WENO_EPS": 1e-10, "WENO_ORDER": 3},
+                },
+            },
+            "unit_002": {"UNIT_TYPE": "OUTLET", "NCOMP": 3},
+        },
+        "return": {"SPLIT_COMPONENTS_DATA": 0, "SPLIT_PORTS_DATA": 0,
+                   "unit_001": {"WRITE_SOLUTION_OUTLET": 1, "WRITE_SOLUTION_BULK": 1,
+                                "WRITE_SOLUTION_PARTICLE": 1, "WRITE_SOLUTION_SOLID": 1}},
+        "solver": {
+            "NTHREADS": 1, "CONSISTENT_INIT_MODE": 1,
+            "USER_SOLUTION_TIMES": np.linspace(0.0, t_end, n_times).tolist(),
+            "sections": {"NSEC": 1, "SECTION_TIMES": [0.0, t_end], "SECTION_CONTINUITY": []},
+            "time_integrator": {"ABSTOL": 1e-10, "RELTOL": 1e-10, "ALGTOL": 1e-10,
+                                "INIT_STEP_SIZE": 1e-8, "MAX_STEPS": 1000000},
+        },
+    }
+    outlet, bulk, pores, resin = run_simulation(config, output=tuple(
+        f"unit_001/SOLUTION_{name}" for name in ("OUTLET", "BULK", "PARTICLE", "SOLID")))
+
+    np.testing.assert_allclose(outlet[-1], feed, rtol=1e-7)
+    expected = rx.solve_equilibrium(
+        _exchange("equil", activity), c0={"RNa": sites / beta, "R2Ca": 0.0},
+        prescribed=dict(zip(("Na+", "Ca2+", "Cl-"), feed)))
+    np.testing.assert_allclose(resin[-1] / beta,
+                               np.broadcast_to([expected[name] for name in EXCHANGE_BOUND], (20, 2)),
+                               rtol=1e-7)
+
+    t = np.linspace(0.0, t_end, n_times)
+    for comp, bound in ((0, 0), (1, 1), (2, None)):
+        def held(k):
+            liquid = eps_c * bulk[k, :, comp].mean() + (1.0 - eps_c) * eps_p * pores[k, :, comp].mean()
+            on_resin = 0.0 if bound is None else (1.0 - eps_c) * (1.0 - eps_p) * resin[k, :, bound].mean()
+            return area * length * (liquid + on_resin)
+
+        gained = held(-1) - held(0)
+        net_inflow = np.trapezoid(flow * (feed[comp] - outlet[:, comp]), t)
+        assert net_inflow == pytest.approx(gained, rel=1e-6)
