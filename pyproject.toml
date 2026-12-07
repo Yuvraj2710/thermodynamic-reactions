@@ -57,3 +57,8 @@ include = ["reactions*"]
 [tool.coverage.run]
 source = ["reactions"]
 branch = true
+
+[tool.coverage.paths]
+# The CI jobs check out the repository at different paths. Combining their data
+# counts each file once, under the path of the checkout that reports it.
+source = ["reactions/", "*/reactions/"]

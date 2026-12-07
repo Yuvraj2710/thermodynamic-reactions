@@ -464,10 +464,13 @@ reactions are added.
 
 CI runs the suite and pyflakes on every pull request: on Linux for Python 3.10 to 3.15,
 and on macOS with SUNDIALS from Homebrew so that the IDA tests run too. Every test job
-measures the branch coverage of the package and reports it to Codecov, which merges them.
-The integration tests need the built solver, so they run locally only. Publishing a
-GitHub release builds the package, checks it and uploads it to PyPI, and every push to
-main rebuilds the API reference from the docstrings and publishes it.
+measures the branch coverage of the package and reports it to Codecov, which merges them
+and posts the coverage of the lines each change touches. A last job combines the same
+data and posts the coverage of the whole package, and its change against main, as the
+`coverage/project` status, counted as Codecov counts it. The integration tests need the
+built solver, so they run locally only. Publishing a GitHub release builds the package,
+checks it and uploads it to PyPI, and every push to main rebuilds the API reference from
+the docstrings and publishes it.
 
 The C++ model is checked separately against the solver's own machinery: bit-identical to
 its `MASS_ACTION_LAW` model in the ideal limit with `c_ref = 1`, analytic Jacobian matching
