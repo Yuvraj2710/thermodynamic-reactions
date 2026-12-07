@@ -250,8 +250,8 @@ names the solver's reaction model to use instead, or says to keep it in Python.
 
 Each script in [`examples/`][examples] runs from the repository root, prints its numbers
 and, with matplotlib installed, saves the figure shown here next to itself. The tests run
-every one except the column example, which needs the built solver, and check the numbers
-each script's docstring quotes.
+every one and check the numbers each script's docstring quotes, the column example only
+where the built solver is available.
 
 ### A column with a salt gradient
 
@@ -268,8 +268,9 @@ effect at all. The upturn above 0.4 M is the Davies equation leaving its range o
 validity, not chemistry.
 
 Rapid equilibrium in a column needs `COLUMN_MODEL_1D` and an initial state already at
-equilibrium; [`cpp/README.md`][cpp-rapid-equilibrium] has the
-details.
+equilibrium; [`cpp/README.md`][cpp-rapid-equilibrium] has the details. The column is
+discretised with finite volumes, or with `--method DG` by discontinuous Galerkin: both take
+about a second and differ by about 2e-5 in p[H], the error of the 100 finite-volume cells.
 
 ### A pH sweep through phosphate
 
@@ -371,7 +372,7 @@ reactions are added.
 
 ## Validation
 
-439 tests, including the reference cases:
+441 tests, including the reference cases:
 
 - `K = 4` with 1000 mol/m³ of A gives exactly 200/800
 - Davies `gamma(H+)` at `I = 150 mM`, 25 °C is 0.7600

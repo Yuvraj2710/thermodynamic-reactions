@@ -238,6 +238,27 @@ def test_reading_mol_per_kg_as_mol_per_l_moves_the_ph_little(example):
         assert abs(module.ph(model, diluted, 323.15) - module.ph(model, recipe, 323.15)) < 0.002
 
 
+# --- column_salt_gradient ------------------------------------------------------
+# Running it needs the solver binary, so test_simulator_integration runs it; here
+# only the input it writes is checked.
+
+def test_column_example_writes_either_discretisation():
+    column = load("column_salt_gradient")
+    model = column.build_model(rx.ActivityCoefficientIdeal())
+    c_feed = column.feed(model)
+
+    def discretisation(*method):
+        return column.column_config(model, c_feed, *method)["model"]["unit_001"]["discretization"]
+
+    fv, dg = discretisation("FV"), discretisation("DG")
+    assert {key: fv[key] for key in ("SPATIAL_METHOD", "FV_ARROW_HEAD_OPTIMIZATION", "NCOL")} == {
+        "SPATIAL_METHOD": "FV", "FV_ARROW_HEAD_OPTIMIZATION": 0, "NCOL": 100}
+    assert dg == {"SPATIAL_METHOD": "DG", "POLYDEG": 4, "NELEM": 20, "USE_ANALYTIC_JACOBIAN": 1}
+    assert discretisation() == fv
+    with pytest.raises(ValueError, match="FV or DG"):
+        discretisation("WENO")
+
+
 # --- every example --------------------------------------------------------------
 
 REPORTED = {

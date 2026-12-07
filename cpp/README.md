@@ -79,16 +79,20 @@ is not available everywhere:
 |----------------|-------------------|
 | `CSTR` | yes; consistent initialisation equilibrates `INIT_C` itself |
 | `COLUMN_MODEL_1D`, FV with `FV_ARROW_HEAD_OPTIMIZATION = 0` | yes, but `INIT_C` must already be at equilibrium |
+| `COLUMN_MODEL_1D`, DG | yes, but `INIT_C` must already be at equilibrium |
 | other column models | rejected at setup |
 
 With FV and the arrow-head optimisation left on, `COLUMN_MODEL_1D` is routed to an older
-column class that rejects the reaction, so the switch has to be set explicitly.
+column class that rejects the reaction, so the switch has to be set explicitly. DG needs no
+switch: `SPATIAL_METHOD = "DG"` with `POLYDEG` and `NELEM` in the `discretization` group.
 
-In the column, an `INIT_C` off equilibrium makes the integrator fail at `t = 0`, even with
-full consistent initialisation; the CSTR recovers from the same state. The feed is not
-affected and may be off equilibrium, since the column equilibrates what flows in. Compute
-`INIT_C` with `reactions.solve_equilibrium`, as
-[`examples/column_salt_gradient.py`](../examples/column_salt_gradient.py) does.
+In the column, an `INIT_C` off equilibrium makes the integrator fail at `t = 0` with either
+discretisation, even with full consistent initialisation; the CSTR recovers from the same
+state. The feed is not affected and may be off equilibrium, since the column equilibrates
+what flows in. Compute `INIT_C` with `reactions.solve_equilibrium`, as
+[`examples/column_salt_gradient.py`](../examples/column_salt_gradient.py) does. That
+example runs with FV (100 cells) or, given `--method DG`, with DG (degree 4 on 20
+elements); both take about a second and differ by about 2e-5 in p[H].
 
 Where rapid equilibrium is unavailable, use a kinetic reaction with a large `THERMO_KFWD`.
 Since `k_r` is derived as `k_f / K`, a fast kinetic reaction relaxes onto the same
