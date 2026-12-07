@@ -254,3 +254,118 @@ def test_custom_reaction_is_rejected_with_an_explanation():
     ])
     with pytest.raises(NotImplementedError, match="custom rate law"):
         to_simulator_reaction(model)
+
+
+# ── bound states ──────────────────────────────────────────────
+
+def _exchange_model(mode="kinetic", **kwargs):
+    """Ca2+ + 2 RNa <-> R2Ca + 2 Na+, the resin sites listed in between the ions."""
+    rate = {"rate_constant": RateConstantFixed(1e6)} if mode == "kinetic" else {}
+    return ReactionModel(
+        [Component("Na+", charge=+1), Component("RNa"), Component("Ca2+", charge=+2),
+         Component("R2Ca"), Component("Cl-", charge=-1)],
+        [ThermodynamicReaction("Ca2+ + 2 RNa <-> R2Ca + 2 Na+", mode=mode,
+                               equilibrium_constant=EquilibriumConstant(4.0), **rate)],
+        **kwargs,
+    )
+
+
+def _bound_pair_model(**kwargs):
+    return ReactionModel([Component("B1"), Component("B2")], [ThermodynamicReaction(
+        "B1 <-> B2", mode="kinetic", equilibrium_constant=EquilibriumConstant(3.0),
+        rate_constant=RateConstantFixed(0.5),
+    )], **kwargs)
+
+
+def test_bound_species_take_the_solid_rows_across_the_phases():
+    # Each phase keeps the model's order, whatever the order of bound: Na+, Ca2+ and
+    # Cl- in the liquid, RNa and R2Ca bound
+    model = _exchange_model(activity_coefficient=ActivityCoefficientDavies())
+    config = to_simulator_reaction(model, bound=["R2Ca", "RNa"], phase_ratio=0.5)
+    assert config["THERMO_STOICHIOMETRY"] == [2.0, -1.0, 0.0]
+    assert config["THERMO_EXPONENTS_FWD"] == [0.0, 1.0, 0.0]
+    assert config["THERMO_EXPONENTS_BWD"] == [2.0, 0.0, 0.0]
+    assert config["THERMO_STOICHIOMETRY_SOLID"] == [-2.0, 1.0]
+    assert config["THERMO_EXPONENTS_FWD_SOLID"] == [2.0, 0.0]
+    assert config["THERMO_EXPONENTS_BWD_SOLID"] == [0.0, 1.0]
+    assert config["THERMO_CHARGE"] == [1.0, 2.0, -1.0]
+    assert config["THERMO_CREF"] == [1000.0, 1000.0, 1000.0]
+    # The model holds the bound species per liquid volume and the solver per solid
+    # volume, so the same activity needs q° = β c°
+    assert config["THERMO_CREF_SOLID"] == [500.0, 500.0]
+    assert config["THERMO_PHASE_RATIO"] == 0.5
+    assert config["THERMO_ACTIVITY_MODEL"] == "DAVIES"
+
+
+def test_sit_across_the_phases_exports_the_interactions_of_the_liquid():
+    sit = ActivityCoefficientSIT({("Na+", "Cl-"): 0.03, ("Ca2+", "Cl-"): 0.14})
+    config = to_simulator_reaction(_exchange_model(activity_coefficient=sit),
+                                   bound=["RNa", "R2Ca"], phase_ratio=0.5)
+    # Na+, Ca2+, Cl-
+    assert config["THERMO_SIT_EPSILON"] == [0.0, 0.0, 0.03,
+                                            0.0, 0.0, 0.14,
+                                            0.03, 0.14, 0.0]
+
+
+def test_bound_species_alone_react_among_the_bound_states():
+    # Their concentrations are the bound ones already, and without charge or
+    # interaction coefficients they are ideal in any of the activity models
+    config = to_simulator_reaction(_bound_pair_model(activity_coefficient=ActivityCoefficientDavies()),
+                                   bound=["B1", "B2"])
+    assert config["THERMO_STOICHIOMETRY_SOLID"] == [-1.0, 1.0]
+    assert config["THERMO_CREF_SOLID"] == [1000.0, 1000.0]
+    assert config["THERMO_ACTIVITY_MODEL"] == "IDEAL"
+    for field in ("THERMO_STOICHIOMETRY", "THERMO_CHARGE", "THERMO_CREF", "THERMO_DH_A",
+                  "THERMO_IONIC_STRENGTH_BG", "THERMO_PHASE_RATIO"):
+        assert field not in config
+
+
+def test_a_single_bound_species_can_be_named_on_its_own():
+    model = _kinetic_model()
+    assert (to_simulator_reaction(model, bound="B", phase_ratio=2.0)
+            == to_simulator_reaction(model, bound=["B"], phase_ratio=2.0))
+
+
+@pytest.mark.parametrize("kwargs, message", [
+    ({"bound": ["RNa", "R2Ca"]}, "needs phase_ratio"),
+    ({"bound": ["RNa", "R2Ca"], "phase_ratio": 0.0}, "has to be positive"),
+    ({"phase_ratio": 0.5}, "no species of the model is bound"),
+    ({"bound": ["Na+", "RNa", "Ca2+", "R2Ca", "Cl-"], "phase_ratio": 0.5},
+     "every species of the model is bound"),
+    ({"bound": ["RNa", "RK"], "phase_ratio": 0.5}, "not species of the model"),
+    ({"bound": ["RNa", "R2Ca", "RNa"], "phase_ratio": 0.5}, "more than once"),
+], ids=["no ratio", "zero ratio", "ratio without bound", "ratio with all bound",
+        "unknown name", "repeated name"])
+def test_bound_and_phase_ratio_are_checked(kwargs, message):
+    with pytest.raises(ValueError, match=message):
+        to_simulator_reaction(_exchange_model(), **kwargs)
+
+
+def test_a_charged_bound_species_is_rejected():
+    model = _kinetic_model(extra=[Component("Na+", charge=+1)])
+    with pytest.raises(ValueError, match="charge 0"):
+        to_simulator_reaction(model, bound=["Na+"], phase_ratio=1.0)
+
+
+def test_sit_coefficients_of_a_bound_species_are_rejected():
+    sit = ActivityCoefficientSIT({("RNa", "Cl-"): 0.05})
+    with pytest.raises(ValueError, match="Leave them out of epsilon"):
+        to_simulator_reaction(_exchange_model(activity_coefficient=sit),
+                              bound=["RNa", "R2Ca"], phase_ratio=0.5)
+
+    # The model skips a pair with a species it does not have, and so does the check
+    sit = ActivityCoefficientSIT({("RNa", "K+"): 0.05})
+    to_simulator_reaction(_exchange_model(activity_coefficient=sit),
+                          bound=["RNa", "R2Ca"], phase_ratio=0.5)
+
+
+def test_rapid_equilibrium_with_bound_species_is_rejected():
+    with pytest.raises(ValueError, match="kinetic with a large rate constant"):
+        to_simulator_reaction(_exchange_model("equil"), bound=["RNa", "R2Ca"], phase_ratio=0.5)
+
+
+def test_custom_activity_model_is_rejected_for_bound_species_alone():
+    model = _bound_pair_model(
+        activity_coefficient=ActivityCoefficientCustom(lambda s, a, z: np.ones(2)))
+    with pytest.raises(NotImplementedError, match="custom activity model"):
+        to_simulator_reaction(model, bound=["B1", "B2"])
