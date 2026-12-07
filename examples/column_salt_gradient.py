@@ -250,7 +250,6 @@ def plot(results: dict, path: Path) -> None:
 
     from reactions.plots import COLORS, GRID as grid, MUTED as text_muted, TEXT as text
 
-    # Each model keeps its colour from before SIT joined, in the palette's order.
     style = {"Davies": (COLORS[0], "-"), "Ideal": (COLORS[1], "--"), "SIT": (COLORS[2], "-")}
 
     fig, ax = plt.subplots(figsize=(7.0, 4.2), dpi=150)

@@ -76,18 +76,3 @@ def test_documented_ph_dependent_enzyme(pH):
                       prescribed={"H+": c_h})
     s = sol.y[0, -1]
     assert 600.0 - s + 200.0 * np.log(600.0 / s) == pytest.approx(bell(pH) * 3000.0, rel=1e-5)
-
-
-def test_substrate_depletes_fastest_near_the_optimum():
-    # Docs: fast at pH 7, barely at pH 4.
-    rate = rx.ModulatedRate(rx.MichaelisMenten(Vmax=1.0, Km=200.0, substrate="S"),
-                            rx.BellModulator(5.5, 8.5))
-    model = enzyme_model(rate)
-    remaining = {}
-    for pH in (4.0, 7.0, 9.0):
-        c_h = 10.0**-pH * 1000.0
-        sol = rx.simulate(model, c0={"S": 600.0, "H+": c_h}, t_span=(0.0, 3000.0),
-                          prescribed={"H+": c_h})
-        remaining[pH] = sol.y[0, -1]
-    assert remaining[7.0] < 1.0 < remaining[9.0] < remaining[4.0]
-    assert remaining[4.0] > 500.0

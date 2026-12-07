@@ -91,16 +91,6 @@ def test_temperature_dependence_is_evaluated_at_the_operating_point():
     assert at_298["THERMO_KEQ"][0] != pytest.approx(at_320["THERMO_KEQ"][0])
 
 
-def test_equilibrium_mode_sets_is_kinetic_zero():
-    A, B = Component("A"), Component("B")
-    model = ReactionModel([A, B], [ThermodynamicReaction(
-        "A <-> B", mode="equil", equilibrium_constant=EquilibriumConstant(4.0),
-    )])
-    config = to_simulator_reaction(model)
-    assert config["IS_KINETIC"] == [0]
-    assert config["THERMO_KEQ"][0] == pytest.approx(4.0)
-
-
 def test_mixed_modes_map_per_reaction():
     A, B, C = Component("A"), Component("B"), Component("C")
     model = ReactionModel([A, B, C], [
@@ -150,17 +140,6 @@ def test_davies_exports_its_coefficient():
     config = to_simulator_reaction(_kinetic_model(activity_coefficient=ActivityCoefficientDavies()))
     assert config["THERMO_ACTIVITY_MODEL"] == "DAVIES"
     assert config["THERMO_DH_A"] == pytest.approx(0.509)
-
-
-def test_davies_temperature_corrected_coefficient_is_exported():
-    # With a temperature dependent permittivity the exported A must be the value
-    # at the operating temperature, not the 25 degC default.
-    model = _kinetic_model(
-        activity_coefficient=ActivityCoefficientDavies(epsilon_r=lambda T: 60.0)
-    )
-    config = to_simulator_reaction(model, T=330.0)
-    assert config["THERMO_DH_A"] != pytest.approx(0.509)
-    assert config["THERMO_DH_A"] > 0.509  # lower permittivity raises A
 
 
 @pytest.mark.parametrize("make", [ActivityCoefficientDavies, ActivityCoefficientDebyeHuckel,

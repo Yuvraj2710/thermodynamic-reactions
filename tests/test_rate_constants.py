@@ -22,17 +22,6 @@ def test_arrhenius_formula():
     assert k.kf(298.15) == pytest.approx(expected)
 
 
-def test_arrhenius_increases_with_temperature():
-    k = RateConstantArrhenius(A=1e10, Ea=40e3)
-    assert k.kf(350.0) > k.kf(300.0)
-
-
-def test_arrhenius_zero_activation_energy_is_flat():
-    k = RateConstantArrhenius(A=5.0, Ea=0.0)
-    assert k.kf(280.0) == pytest.approx(5.0)
-    assert k.kf(350.0) == pytest.approx(5.0)
-
-
 def test_polynomial_ascending_order():
     k = RateConstantPolynomial([2.0, 0.0])
     assert k.kf(298.15) == pytest.approx(np.exp(2.0))

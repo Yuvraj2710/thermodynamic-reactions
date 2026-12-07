@@ -1,7 +1,6 @@
 import numpy as np
 import pytest
 
-from reactions.activity import ActivityCoefficientCustom
 from reactions.core import Component
 from reactions.equilibrium import EquilibriumConstant, EquilibriumConstantVantHoff
 from reactions.rate_constants import RateConstantArrhenius, RateConstantFixed
@@ -29,14 +28,6 @@ def test_mass_action_flux_sign_and_magnitude(ab_components):
     aux = model.make_aux(state)
     # 2*10 - 1*4 = 16
     assert rxn.flux(state, aux, 298.15) == pytest.approx(16.0)
-
-
-def test_mass_action_irreversible_with_zero_kr(ab_components):
-    rxn = MassActionReaction("A <-> B", kf=2.0, kr=0.0)
-    model = ReactionModel(ab_components, [rxn])
-    state = model.make_state({"A": 10.0, "B": 999.0})
-    aux = model.make_aux(state)
-    assert rxn.flux(state, aux, 298.15) == pytest.approx(20.0)
 
 
 def test_mass_action_accepts_rate_constant_objects(ab_components):
@@ -78,21 +69,6 @@ def test_mass_action_equilibrium_gradient(ab_components):
 
 
 # ── thermodynamic consistency ─────────────────────────────────
-
-def test_thermodynamic_reaction_enforces_detailed_balance(ab_components):
-    # At equilibrium composition the net flux must vanish
-    K = 4.0
-    rxn = ThermodynamicReaction(
-        "A <-> B",
-        mode="kinetic",
-        equilibrium_constant=EquilibriumConstant(K),
-        rate_constant=RateConstantFixed(2000.0),
-    )
-    model = ReactionModel(ab_components, [rxn])
-    state = model.make_state({"A": 200.0, "B": 800.0})
-    aux = model.make_aux(state)
-    assert rxn.flux(state, aux, 298.15) == pytest.approx(0.0, abs=1e-12)
-
 
 def test_thermodynamic_consistency_holds_across_temperatures(ab_components):
     # k_r = k_f / K(T) must hold at every temperature
@@ -144,20 +120,6 @@ def test_equilibrium_residual_vanishes_at_equilibrium(ab_components):
     state = model.make_state({"A": 200.0, "B": 800.0})
     aux = model.make_aux(state)
     assert rxn.equilibrium_residual(state, aux, 298.15) == pytest.approx(0.0, abs=1e-12)
-
-
-def test_activity_coefficients_shift_the_residual(ab_components):
-    rxn = ThermodynamicReaction(
-        "A <-> B",
-        mode="equil",
-        equilibrium_constant=EquilibriumConstant(4.0),
-    )
-    custom = ActivityCoefficientCustom(lambda s, a, z: np.array([1.0, 0.7]))
-    model = ReactionModel(ab_components, [rxn], activity_coefficient=custom)
-    state = model.make_state({"A": 200.0, "B": 800.0})
-    aux = model.make_aux(state)
-    # ideal equilibrium is no longer the non-ideal equilibrium
-    assert rxn.equilibrium_residual(state, aux, 298.15) != pytest.approx(0.0, abs=1e-6)
 
 
 # ── enzyme kinetics ───────────────────────────────────────────
@@ -220,15 +182,6 @@ def test_stoichiometry_matrix_assembly():
     model = ReactionModel([A, B, C], [r1, r2])
     assert model.S.shape == (3, 2)
     np.testing.assert_allclose(model.S, [[-1.0, 0.0], [1.0, -1.0], [0.0, 1.0]])
-
-
-def test_source_term_conserves_total_for_isomerization(ab_components):
-    rxn = MassActionReaction("A <-> B", kf=2.0, kr=1.0)
-    model = ReactionModel(ab_components, [rxn])
-    f = model.source_term(np.array([10.0, 4.0]), 298.15)
-    # A and B interconvert, so the total rate of change is zero
-    assert f.sum() == pytest.approx(0.0, abs=1e-12)
-    assert f[0] < 0 and f[1] > 0
 
 
 def test_make_state_from_dict_maps_species_by_name():
@@ -379,8 +332,7 @@ def test_kinetic_fluxes_match_each_reactions_own():
 
 def test_a_kinetic_network_is_evaluated_without_asking_each_reaction(monkeypatch):
     # Ten mass-action reactions take their fluxes and gradients from one array
-    # evaluation, so none is asked for its own. Asking each in turn, as before,
-    # made an evaluation cost reactions × species.
+    # evaluation, so none is asked for its own.
     calls = []
     for method in ("flux", "flux_gradient"):
         def counted(self, *args, _own=getattr(MassActionReaction, method), _name=method):

@@ -30,6 +30,7 @@ def test_alternative_arrow_syntax():
     for arrow in ["<->", "<=>", "<==>"]:
         p = parse_reaction(f"A {arrow} B")
         np.testing.assert_allclose(p.stoichiometry, [-1.0, 1.0])
+        assert p.reversible
 
 
 def test_explicit_species_order():
@@ -75,11 +76,6 @@ def test_one_way_arrow_has_no_backward_term():
     np.testing.assert_array_equal(p.stoichiometry, [-2.0, -1.0, 1.0])
     np.testing.assert_array_equal(p.exponents_fwd, [2.0, 1.0, 0.0])
     np.testing.assert_array_equal(p.exponents_bwd, [0.0, 0.0, 0.0])
-
-
-def test_reversible_arrows_stay_reversible():
-    for arrow in ["<->", "<=>", "<==>"]:
-        assert parse_reaction(f"A {arrow} B").reversible
 
 
 def test_anion_before_a_one_way_arrow():

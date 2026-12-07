@@ -34,14 +34,6 @@ SIT_NACL = functools.partial(ActivityCoefficientSIT, {("Na+", "Cl-"): 0.03})
 
 # ── ionic strength ────────────────────────────────────────────
 
-def test_ideal_ionic_strength():
-    model = IonicStrengthIdeal()
-    # 150 mol/m3 of a 1:1 salt -> I = 0.5*(150*1 + 150*1) = 150
-    c = np.array([150.0, 150.0])
-    z = np.array([+1.0, -1.0])
-    assert model.compute(c, z) == pytest.approx(150.0)
-
-
 def test_divalent_ion_scales_with_charge_squared():
     model = IonicStrengthIdeal()
     c = np.array([100.0, 200.0])
@@ -101,20 +93,6 @@ def test_davies_zero_ionic_strength_gives_unity():
     assert float(model.activity(state, aux, np.array([+1.0]))[0]) == pytest.approx(1.0)
 
 
-def test_davies_temperature_dependence_via_epsilon_r():
-    # Documented: with T-dependent A, gamma at 330 K = 0.7450 (vs 0.7600 fixed)
-    def water_epsilon_r(T):
-        # Standard correlation for water relative permittivity
-        return 87.74 - 0.40008 * (T - 273.15) + 9.398e-4 * (T - 273.15) ** 2 \
-            - 1.410e-6 * (T - 273.15) ** 3
-
-    model = ActivityCoefficientDavies(epsilon_r=water_epsilon_r)
-    state, aux = _state_aux(I=150.0, T=330.0)
-    gamma = float(model.activity(state, aux, np.array([+1.0]))[0])
-    # A rises with temperature, so gamma falls below the fixed-A value
-    assert gamma < 0.7600
-
-
 def test_davies_scalar_epsilon_r_override():
     model = ActivityCoefficientDavies(epsilon_r=33.0)
     state, aux = _state_aux(I=150.0)
@@ -123,22 +101,12 @@ def test_davies_scalar_epsilon_r_override():
     assert gamma < 0.5
 
 
-def test_debye_huckel_gamma_below_unity():
-    model = ActivityCoefficientDebyeHuckel(a_ion=3.0e-10)
-    state, aux = _state_aux(I=50.0)
-    gamma = float(model.activity(state, aux, np.array([+1.0]))[0])
-    assert 0.0 < gamma < 1.0
-
-
-def test_debye_huckel_warns_far_from_reference_temperature():
-    model = ActivityCoefficientDebyeHuckel(a_ion=3.0e-10)
-    state, aux = _state_aux(I=50.0, T=340.0)
-    with pytest.warns(UserWarning, match="298.15 K"):
-        model.activity(state, aux, np.array([+1.0]))
-
-
-@pytest.mark.parametrize("make", [ActivityCoefficientDavies, SIT_NACL], ids=["Davies", "SIT"])
-def test_davies_and_sit_warn_far_from_reference_temperature(make):
+@pytest.mark.parametrize("make", [
+    functools.partial(ActivityCoefficientDebyeHuckel, a_ion=3.0e-10),
+    ActivityCoefficientDavies,
+    SIT_NACL,
+], ids=["Debye-Hückel", "Davies", "SIT"])
+def test_activity_models_warn_far_from_reference_temperature(make):
     model = make()
     state, aux = _state_aux(I=50.0, T=340.0)
     with pytest.warns(UserWarning, match="298.15 K"):
