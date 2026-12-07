@@ -123,7 +123,8 @@ def test_dkf_dT_of_each_rate_constant(k):
     rx.ActivityCoefficientDavies(epsilon_r=70.0),
     rx.ActivityCoefficientDebyeHuckel(epsilon_r=water_epsilon_r),
     rx.ActivityCoefficientDebyeHuckel(epsilon_r=70.0),
-], ids=["Davies ε(T)", "Davies ε fixed", "Debye-Hückel ε(T)", "Debye-Hückel ε fixed"])
+    rx.ActivityCoefficientSIT({("H+", "A-"): 0.1}, epsilon_r=water_epsilon_r),
+], ids=["Davies ε(T)", "Davies ε fixed", "Debye-Hückel ε(T)", "Debye-Hückel ε fixed", "SIT ε(T)"])
 def test_activity_temperature_derivative(activity):
     model = rx.ReactionModel([ACID, PROTON], [], ionic_strength=rx.IonicStrengthBackground(I_bg=150.0),
                              activity_coefficient=activity)
@@ -145,7 +146,7 @@ def test_activity_without_epsilon_r_does_not_move_with_temperature():
     state = model.make_state(np.array([80.0, 20.0, 0.05]), T_EVAL)
     aux = model.make_aux(state)
     for activity in (rx.ActivityCoefficientIdeal(), rx.ActivityCoefficientDavies(),
-                     rx.ActivityCoefficientDebyeHuckel()):
+                     rx.ActivityCoefficientDebyeHuckel(), rx.ActivityCoefficientSIT({})):
         np.testing.assert_array_equal(activity.dlngamma_dT(state, aux, model.charges), 0.0)
 
 
@@ -174,6 +175,12 @@ TEMPERATURE_CASES = {
         ionic_strength=rx.IonicStrengthBackground(I_bg=150.0),
         activity_coefficient=rx.ActivityCoefficientDavies()),
         [80.0, 20.0, 0.05, 55.5e3]),
+    "equilibrium row, SIT in common.water": (rx.ReactionModel(
+        [ACID, PROTON, rx.Component("Na+", charge=+1), rx.Component("Cl-", charge=-1),
+         common.water], [acid_reaction("equil")],
+        activity_coefficient=rx.ActivityCoefficientSIT(
+            {("Na+", "A-"): 0.08, ("H+", "Cl-"): 0.12, ("Na+", "Cl-"): 0.03})),
+        [80.0, 20.0, 0.05, 1000.0, 980.0, 55.5e3]),
     "equilibrium row, Debye-Hückel": (rx.ReactionModel(
         [ACID, PROTON], [acid_reaction("equil")], ionic_strength=rx.IonicStrengthBackground(I_bg=50.0),
         activity_coefficient=rx.ActivityCoefficientDebyeHuckel(epsilon_r=water_epsilon_r)),

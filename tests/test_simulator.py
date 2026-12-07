@@ -1,3 +1,5 @@
+import functools
+
 import numpy as np
 import pytest
 
@@ -6,6 +8,7 @@ from reactions.activity import (
     ActivityCoefficientDavies,
     ActivityCoefficientDebyeHuckel,
     ActivityCoefficientIdeal,
+    ActivityCoefficientSIT,
 )
 from reactions import common
 from reactions.activity import water_relative_permittivity
@@ -160,7 +163,9 @@ def test_davies_temperature_corrected_coefficient_is_exported():
     assert config["THERMO_DH_A"] > 0.509  # lower permittivity raises A
 
 
-@pytest.mark.parametrize("make", [ActivityCoefficientDavies, ActivityCoefficientDebyeHuckel])
+@pytest.mark.parametrize("make", [ActivityCoefficientDavies, ActivityCoefficientDebyeHuckel,
+                                  functools.partial(ActivityCoefficientSIT, {})],
+                         ids=["Davies", "Debye-Hückel", "SIT"])
 def test_a_solution_in_water_exports_its_coefficients_at_the_temperature(make):
     # The activity model takes the permittivity of common.water, so the exported
     # coefficients are those at the operating temperature without epsilon_r.
@@ -183,6 +188,22 @@ def test_debye_huckel_exports_a_b_and_ion_size():
     assert config["THERMO_ACTIVITY_MODEL"] == "DEBYE_HUECKEL"
     assert config["THERMO_DH_B"] == pytest.approx(3.28e9)
     assert config["THERMO_DH_A_ION"] == pytest.approx(4e-10)
+
+
+def test_sit_exports_its_interaction_matrix_in_component_order():
+    salt = [Component("Na+", charge=+1), Component("Cl-", charge=-1)]
+    model = _kinetic_model(extra=salt, activity_coefficient=ActivityCoefficientSIT(
+        {("Cl-", "Na+"): 0.03, ("A", "Na+"): 0.01}, Ba=1.2))
+    config = to_simulator_reaction(model)
+    assert config["THERMO_ACTIVITY_MODEL"] == "SIT"
+    assert config["THERMO_DH_A"] == pytest.approx(0.509)
+    assert config["THERMO_SIT_BA"] == 1.2
+    # A, B, Na+, Cl-, one row per component
+    assert config["THERMO_SIT_EPSILON"] == [0.0, 0.0, 0.01, 0.0,
+                                            0.0, 0.0, 0.0, 0.0,
+                                            0.01, 0.0, 0.0, 0.03,
+                                            0.0, 0.0, 0.03, 0.0]
+    assert all(type(v) is float for v in config["THERMO_SIT_EPSILON"])
 
 
 def test_custom_activity_model_is_rejected():

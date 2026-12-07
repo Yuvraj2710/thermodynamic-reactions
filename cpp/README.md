@@ -54,10 +54,12 @@ Set `TYPE` to `THERMODYNAMIC_REACTION`, or `EXT_THERMODYNAMIC_REACTION` to drive
 | `THERMO_EXPONENTS_BWD` | `n_comp * n_reac` | elementary | backward activity exponents |
 | `THERMO_CHARGE` | `n_comp` | `0` | charge number, used for ionic strength |
 | `THERMO_CREF` | `n_comp` | `1000` | reference concentration [mol/m^3], must be positive |
-| `THERMO_ACTIVITY_MODEL` | string | `IDEAL` | `IDEAL`, `DEBYE_HUECKEL` or `DAVIES` |
+| `THERMO_ACTIVITY_MODEL` | string | `IDEAL` | `IDEAL`, `DEBYE_HUECKEL`, `DAVIES` or `SIT` |
 | `THERMO_DH_A` | scalar | `0.509` | Debye-Hückel `A` [L^0.5/mol^0.5] |
 | `THERMO_DH_B` | scalar | `3.28e9` | Debye-Hückel `B` [1/m], `DEBYE_HUECKEL` only |
 | `THERMO_DH_A_ION` | scalar | `3.0e-10` | ion diameter [m], `DEBYE_HUECKEL` only |
+| `THERMO_SIT_EPSILON` | `n_comp * n_comp` | required with `SIT` | interaction coefficients `eps` [kg/mol], symmetric, row-major |
+| `THERMO_SIT_BA` | scalar | `1.5` | `B * a` of the SIT Debye-Hückel term [kg^0.5/mol^0.5], `SIT` only |
 | `THERMO_IONIC_STRENGTH_BG` | scalar | `0` | background ionic strength [mol/m^3] |
 | `THERMO_TEMPERATURE` | scalar | `298.15` | operating temperature [K], reported only |
 | `IS_KINETIC` | `n_reac` | `1` | `0` makes the reaction a rapid-equilibrium constraint |
@@ -65,6 +67,17 @@ Set `TYPE` to `THERMODYNAMIC_REACTION`, or `EXT_THERMODYNAMIC_REACTION` to drive
 The ionic strength used for the activity coefficients is the background value plus the
 local composition, `I = I_bg + 0.5 * sum(c_i * z_i^2)`, so an activity correction
 responds to a salt gradient travelling through the column.
+
+`SIT`, the specific ion interaction theory, holds to about 3.5 mol/L where Davies stops at
+0.5. It adds an interaction sum to a Debye-Hückel term:
+
+```
+log10(gamma_i) = -A * z_i^2 * sqrt(I) / (1 + Ba * sqrt(I))  +  sum_k eps_ik * c_k / 1000
+```
+
+with `I` in mol/L and `c_k / 1000` standing in for the molality. The sum runs over the
+components, so the ions of a salt medium count only as components; a background ionic
+strength enters the Debye-Hückel term alone.
 
 With `IS_KINETIC = 0` the reaction becomes an algebraic constraint and the solver's
 conserved moiety reformulation takes over; `THERMO_KFWD` then cancels out of the constraint
@@ -125,7 +138,8 @@ configuration value, and the model does **not** apply van't Hoff or Arrhenius co
 itself. Resolve `K(T)` and `k_f(T)` before writing the configuration — the Python bridge
 does this — so there is one tested implementation of the thermodynamics rather than a
 second one in C++. The bridge writes `THERMO_DH_A` and `THERMO_DH_B` at that temperature
-too, from the permittivity of the model's solvent, which `common.water` provides.
+too, from the permittivity of the model's solvent, which `common.water` provides. SIT's
+`THERMO_SIT_BA` and `THERMO_SIT_EPSILON` keep their 25 °C values, as the NEA does with `Ba`.
 
 The model logs a warning if `THERMO_TEMPERATURE` is more than 5 K away from 25 °C while
 `THERMO_DH_A` is left at its 25 °C default, since the Debye-Hückel coefficient is itself
@@ -139,9 +153,11 @@ temperature dependent.
 - The analytic Jacobian carries the activity coupling term. Changing one concentration
   changes the ionic strength, which changes *every* activity coefficient, so
   `d phi / d c_k` picks up a contribution through `d ln(gamma) / dI * dI / d c_k`, with
-  `dI / d c_k = z_k^2 / 2`. `tests/test_simulator_integration.py` checks it against the
-  solver's own automatic differentiation on a monovalent and a higher-order multivalent
-  reaction.
+  `dI / d c_k = z_k^2 / 2`. With `SIT` it also carries the interaction sum,
+  `d ln(gamma_i) / d c_k = ln(10) * eps_ik / 1000` at fixed `I`.
+  `tests/test_simulator_integration.py` checks it against the solver's own automatic
+  differentiation on a monovalent and a higher-order multivalent reaction, and with `SIT`
+  on a reaction whose product ions interact.
 - Reactions are evaluated in the liquid phase. The combined liquid/solid entry points are
   present but inert, so the model is used as `liquid_reaction_XXX`.
 

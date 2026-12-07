@@ -10,9 +10,12 @@ scale (mol/L), a pKa moves by 0.001 at 25 °C and by 0.005 at 50 °C.
 
 Water carries its molar heat capacity at 25 °C, 75.33 J/(mol·K) (NIST Chemistry
 WebBook, 0.1 MPa), for the energy balance, and its relative permittivity from 0
-to 100 °C (Malmberg and Maryott, 1956), with which the Davies and Debye-Hückel
-models follow the temperature of a solution in water.
+to 100 °C (Malmberg and Maryott, 1956), with which the Davies, Debye-Hückel
+and SIT models follow the temperature of a solution in water. SIT_EPSILON has
+the SIT interaction coefficients of the buffer ions with Na+, K+ and Cl-.
 """
+
+from types import MappingProxyType
 
 from .activity import water_relative_permittivity
 from .core import Component, Solute, Solvent
@@ -69,6 +72,34 @@ mops = Component("mops", species=[
     Solute("MOPSH", charge=0),
     Solute("MOPS-", charge=-1),
 ])
+
+
+# ──────────────────────────────────────────────
+# SIT interaction coefficients
+# ──────────────────────────────────────────────
+
+SIT_EPSILON = MappingProxyType({
+    ("H+", "Cl-"): 0.12,
+    ("Na+", "Cl-"): 0.03, ("K+", "Cl-"): 0.00,
+    ("Na+", "OH-"): 0.04, ("K+", "OH-"): 0.09,
+    ("Na+", "Ac-"): 0.08, ("K+", "Ac-"): 0.09,
+    ("Na+", "H2PO4-"): -0.08, ("K+", "H2PO4-"): -0.14,
+    ("Na+", "HPO4-2"): -0.15, ("K+", "HPO4-2"): -0.10,
+    ("Na+", "PO4-3"): -0.25, ("K+", "PO4-3"): -0.09,
+    ("Na+", "H2Cit-"): -0.05, ("K+", "H2Cit-"): -0.04,
+    ("Na+", "HCit-2"): -0.04, ("K+", "HCit-2"): -0.01,
+    ("Na+", "Cit-3"): -0.076, ("K+", "Cit-3"): 0.02,
+})
+"""SIT interaction coefficients ε(i, k) [kg/mol] at 25 °C, for ActivityCoefficientSIT.
+
+H+ with Cl-, and the anions of water, acetic acid, phosphate and citric acid
+with Na+ and K+, from Tables B-6 and B-7 of the OECD NEA review "Second update
+on the chemical thermodynamics of uranium, neptunium, plutonium, americium and
+technetium" (NEA No. 7500, 2020). For the phosphates, and for Cit-3 with Na+,
+the review fits a better ε that varies with I; these are its constants. It has
+none for Tris, HEPES or MOPS, and a pair not listed counts as zero. Name the
+salt ions "Na+", "K+" and "Cl-" for their pairs to apply.
+"""
 
 
 # ──────────────────────────────────────────────

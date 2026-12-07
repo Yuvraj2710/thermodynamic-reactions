@@ -1,3 +1,4 @@
+import functools
 import warnings
 
 import numpy as np
@@ -10,6 +11,7 @@ from reactions.activity import (
     ActivityCoefficientDavies,
     ActivityCoefficientDebyeHuckel,
     ActivityCoefficientIdeal,
+    ActivityCoefficientSIT,
     water_relative_permittivity,
 )
 from reactions.core import AuxiliaryState, Component, Solvent, State
@@ -22,9 +24,12 @@ from reactions.reactions import ReactionModel
 
 
 def _state_aux(I, T=298.15, n=1):
-    state = State(c=np.full(n, 1e-4), T=T)
+    state = State(c=np.full(n, 1e-4), T=T, species_names=[f"s{i}" for i in range(n)])
     aux = AuxiliaryState(I=I, c_ref=np.full(n, 1000.0), gamma=np.ones(n))
     return state, aux
+
+
+SIT_NACL = functools.partial(ActivityCoefficientSIT, {("Na+", "Cl-"): 0.03})
 
 
 # ── ionic strength ────────────────────────────────────────────
@@ -132,8 +137,9 @@ def test_debye_huckel_warns_far_from_reference_temperature():
         model.activity(state, aux, np.array([+1.0]))
 
 
-def test_davies_warns_far_from_reference_temperature():
-    model = ActivityCoefficientDavies()
+@pytest.mark.parametrize("make", [ActivityCoefficientDavies, SIT_NACL], ids=["Davies", "SIT"])
+def test_davies_and_sit_warn_far_from_reference_temperature(make):
+    model = make()
     state, aux = _state_aux(I=50.0, T=340.0)
     with pytest.warns(UserWarning, match="298.15 K"):
         model.activity(state, aux, np.array([+1.0]))
@@ -152,7 +158,12 @@ def _gamma(activity, T):
     return activity.activity(state, aux, np.array([+1.0, -2.0]))
 
 
-@pytest.mark.parametrize("make", [ActivityCoefficientDavies, ActivityCoefficientDebyeHuckel])
+PERMITTIVITY_MODELS = pytest.mark.parametrize(
+    "make", [ActivityCoefficientDavies, ActivityCoefficientDebyeHuckel, SIT_NACL],
+    ids=["Davies", "Debye-Hückel", "SIT"])
+
+
+@PERMITTIVITY_MODELS
 def test_activity_models_take_the_permittivity_of_water(make):
     passed = make()
     used = _in_solvents(passed, common.water)
@@ -169,7 +180,7 @@ def test_davies_a_in_water_rises_with_temperature():
         [0.4894, 0.509, 0.5347], abs=1e-4)
 
 
-@pytest.mark.parametrize("make", [ActivityCoefficientDavies, ActivityCoefficientDebyeHuckel])
+@PERMITTIVITY_MODELS
 def test_in_water_the_coefficients_keep_their_25_c_values_at_25_c(make):
     # The defaults are water's at 25 °C, where its permittivity is 78.30.
     assert EPSILON_R_25C == pytest.approx(78.30, abs=5e-3)
@@ -211,6 +222,87 @@ def test_debye_huckel_and_davies_agree_at_low_ionic_strength():
     g_dh = float(dh.activity(state, aux, np.array([+1.0]))[0])
     g_dav = float(dav.activity(state, aux, np.array([+1.0]))[0])
     assert g_dh == pytest.approx(g_dav, abs=0.01)
+
+
+# ── specific ion interaction theory ───────────────────────────
+
+# Mean activity coefficients at 25 °C by molality [mol/kg], from Tables 4 and 16
+# of Hamer and Wu, J. Phys. Chem. Ref. Data 1, 1047 (1972).
+MEASURED_GAMMA_PM = {
+    "NaCl": (("Na+", "Cl-"), {0.1: 0.779, 0.5: 0.681, 1.0: 0.657, 2.0: 0.668, 3.0: 0.714}),
+    "HCl": (("H+", "Cl-"), {0.1: 0.797, 0.5: 0.759, 1.0: 0.811, 2.0: 1.009, 3.0: 1.316}),
+}
+
+
+def _salt_gamma(activity, cation, anion, molality):
+    """γ± of a 1:1 salt, at c = 1000 m so that the model reads the molality itself."""
+    model = ReactionModel([Component(cation, charge=+1), Component(anion, charge=-1)], [],
+                          activity_coefficient=activity)
+    gamma = model.make_aux(model.make_state(np.full(2, 1000.0 * molality), 298.15)).gamma
+    return float(np.sqrt(gamma[0] * gamma[1]))
+
+
+@pytest.mark.parametrize("salt", MEASURED_GAMMA_PM)
+def test_sit_matches_measured_activity_coefficients_to_3_molal(salt):
+    (cation, anion), measured = MEASURED_GAMMA_PM[salt]
+    sit = ActivityCoefficientSIT(common.SIT_EPSILON)
+    for molality, gamma in measured.items():
+        assert np.log10(_salt_gamma(sit, cation, anion, molality)) == pytest.approx(
+            np.log10(gamma), abs=0.01)
+
+
+def test_documented_gamma_of_3_molal_sodium_chloride():
+    # Measured 0.714: SIT gives 0.700 and Davies, past its range, 1.37.
+    nacl = ("Na+", "Cl-", 3.0)
+    assert _salt_gamma(ActivityCoefficientSIT(common.SIT_EPSILON), *nacl) == pytest.approx(
+        0.700, abs=5e-4)
+    assert _salt_gamma(ActivityCoefficientDavies(), *nacl) == pytest.approx(1.37, abs=5e-3)
+
+
+def test_sit_a_in_water_follows_the_nea_table():
+    # Table 2 of the NEA guideline TDB-2 (2013) gives 0.491, 0.509 and 0.534.
+    used = _in_solvents(ActivityCoefficientSIT({}), common.water)
+    assert [used.A_at(273.15 + t) for t in (0.0, 25.0, 50.0)] == pytest.approx(
+        [0.491, 0.509, 0.534], abs=2e-3)
+
+
+def test_sit_pairs_hold_in_either_order():
+    either = [ActivityCoefficientSIT({pair: 0.03}) for pair in (("Na+", "Cl-"), ("Cl-", "Na+"))]
+    assert _salt_gamma(either[0], "Na+", "Cl-", 2.0) == _salt_gamma(either[1], "Na+", "Cl-", 2.0)
+
+
+def test_sit_refuses_a_pair_given_twice_with_two_values():
+    with pytest.raises(ValueError, match="given twice"):
+        ActivityCoefficientSIT({("Na+", "Cl-"): 0.03, ("Cl-", "Na+"): 0.05})
+
+
+def test_sit_coefficients_stay_as_given():
+    # The matrices built from them are kept, so they must not change underneath.
+    sit = ActivityCoefficientSIT({("Na+", "Cl-"): 0.03})
+    with pytest.raises(AttributeError):
+        sit.epsilon = {("Na+", "Cl-"): 0.05}
+    with pytest.raises(TypeError):
+        sit.epsilon[("Cl-", "Na+")] = 0.05
+    assert dict(sit.epsilon) == {("Cl-", "Na+"): 0.03}
+
+
+def test_sit_skips_the_pairs_of_species_a_model_lacks():
+    model = ReactionModel([Component("Na+", charge=+1), Component("Cl-", charge=-1)], [],
+                          activity_coefficient=ActivityCoefficientSIT(common.SIT_EPSILON))
+    np.testing.assert_array_equal(model.activity_model.epsilon_matrix(model.species_names),
+                                  [[0.0, 0.03], [0.03, 0.0]])
+
+
+def test_sit_refuses_a_pair_with_the_solvent():
+    with pytest.raises(ValueError, match="H2O is a solvent"):
+        _in_solvents(ActivityCoefficientSIT({("H+", "H2O"): 0.1}), common.water)
+
+
+def test_sit_needs_a_state_that_names_its_species():
+    state = State(c=np.full(2, 100.0), T=298.15)
+    aux = AuxiliaryState(I=100.0, c_ref=np.full(2, 1000.0), gamma=np.ones(2))
+    with pytest.raises(ValueError, match="names its species"):
+        ActivityCoefficientSIT({}).activity(state, aux, np.array([+1.0, -1.0]))
 
 
 def test_custom_activity_model():

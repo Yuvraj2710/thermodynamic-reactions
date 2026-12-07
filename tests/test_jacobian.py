@@ -118,6 +118,40 @@ def test_the_coupling_term_matters_in_these_cases():
     assert not np.allclose(model.jacobian(c, None, 298.15), reference, rtol=1e-6)
 
 
+# ── SIT: coupling through the interaction sum as well ─────────
+
+NA, K, CL = (rx.Component("Na+", charge=+1), rx.Component("K+", charge=+1),
+             rx.Component("Cl-", charge=-1))
+ACETATE_IN_2M_SALT = [30.0, 70.0, 0.02, 2000.0, 1930.0]
+
+
+def acetate_in_salt(mode):
+    return rx.ReactionModel([common.acetic_acid, common.H_plus, NA, CL],
+                            [thermo("HAc <-> Ac- + H+", 10**-4.756, mode=mode, kf=50.0)],
+                            activity_coefficient=rx.ActivityCoefficientSIT(common.SIT_EPSILON))
+
+
+@pytest.mark.parametrize("mode", ["kinetic", "equil"])
+def test_sit_coupling_in_a_row(mode):
+    assert_matches_fd(acetate_in_salt(mode), ACETATE_IN_2M_SALT)
+
+
+def test_phosphate_cascade_with_sit_in_potassium_chloride():
+    model = rx.ReactionModel([common.phosphate, common.H_plus, K, CL], common.phosphate_equilibria(),
+                             activity_coefficient=rx.ActivityCoefficientSIT(common.SIT_EPSILON))
+    assert_matches_fd(model, [1e-3, 50.0, 50.0, 1e-3, 6.3e-5, 1200.0, 1000.0])
+
+
+def test_the_interaction_term_matters():
+    # Ac- moves with Na+, and H+ with Cl-, directly and not only through the ionic
+    # strength, so leaving out ∂ln γ/∂c at fixed I must break the match.
+    model = acetate_in_salt("kinetic")
+    c = np.array(ACETATE_IN_2M_SALT)
+    reference = fd_jacobian(model, c, 298.15)
+    model.activity_model.dlngamma_dc_at_fixed_I = lambda state, aux, charges: None
+    assert not np.allclose(model.jacobian(c, None, 298.15), reference, rtol=1e-6)
+
+
 def test_multivalent_higher_order_reaction():
     # 2 A- <-> B-2 exercises exponents above one and z^2 = 4 in the coupling.
     model = rx.ReactionModel(
