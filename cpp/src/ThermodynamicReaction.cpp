@@ -747,22 +747,69 @@ protected:
 	}
 
 	/**
-	 * @brief Whether the reaction acts on exactly the @p nStates states of one phase
-	 * @details The hosting model hands a reaction the components of a liquid or the bound states
-	 *          of a particle type. A reaction across the phases, or one written for the states of
-	 *          the other phase, does not fit and is left out rather than read past the state.
+	 * @brief Whether the reaction acts on the liquid and on the bound states at once
 	 */
-	inline bool actsOnOnePhaseOf(unsigned int nStates) const CADET_NOEXCEPT
+	inline bool actsAcrossPhases() const CADET_NOEXCEPT { return (_nLiquidRows > 0) && (_nSolidRows > 0); }
+
+	/**
+	 * @brief The stoichiometry fields given, as a configuration names them
+	 */
+	const char* stoichiometryFields() const CADET_NOEXCEPT
 	{
-		return ((_nLiquidRows == 0) || (_nSolidRows == 0)) && (nStates == _nLiquidRows + _nSolidRows);
+		if (actsAcrossPhases())
+			return "THERMO_STOICHIOMETRY and THERMO_STOICHIOMETRY_SOLID";
+		return (_nSolidRows > 0) ? "THERMO_STOICHIOMETRY_SOLID only" : "THERMO_STOICHIOMETRY only";
+	}
+
+	/**
+	 * @brief The group of the hosting model that the stoichiometry fields call for
+	 */
+	const char* fittingGroup() const CADET_NOEXCEPT
+	{
+		if (actsAcrossPhases())
+			return "cross_phase_reaction";
+		return (_nSolidRows > 0) ? "solid_reaction" : "liquid_reaction";
+	}
+
+	/**
+	 * @brief Refuses to run in a group of the hosting model that does not fit the stoichiometries
+	 * @details The solver does not tell a reaction which group it sits in, and ignores what its
+	 *          residual returns, but each group calls it in its own way. A liquid_reaction group hands
+	 *          the flux methods the NCOMP components and a solid_reaction group the bound states,
+	 *          while a cross_phase_reaction group calls the combined methods with both. A reaction in
+	 *          a group that does not fit is refused at its first evaluation, which the simulator makes
+	 *          before it integrates, instead of being left out of the simulation or run on states it
+	 *          was not written for. The one misplacement this cannot see is a reaction of one phase in
+	 *          the group of the other when there are as many bound states as components.
+	 * @param [in] combined Whether the call came through the combined methods
+	 * @param [in] nStates Number of states handed to the flux methods, unused for the combined ones
+	 * @throws InvalidParameterException if the group does not fit
+	 */
+	void requireFittingGroup(bool combined, unsigned int nStates) const
+	{
+		if (combined ? actsAcrossPhases() : (!actsAcrossPhases() && (nStates == _nLiquidRows + _nSolidRows)))
+			return;
+
+		std::string group = "cross_phase_reaction";
+		if (!combined)
+		{
+			const bool components = (nStates == static_cast<unsigned int>(_nComp));
+			const bool boundStates = (nStates == static_cast<unsigned int>(_nTotalBoundStates));
+			if (components == boundStates)
+				group = "liquid_reaction or solid_reaction";
+			else
+				group = components ? "liquid_reaction" : "solid_reaction";
+		}
+
+		throw InvalidParameterException(std::string(identifier()) + " with " + stoichiometryFields() + " belongs in a "
+			+ fittingGroup() + " group, but sits in a " + group + " group");
 	}
 
 	template <typename StateType, typename ResidualType, typename ParamType, typename FactorType>
 	int residualFluxImpl(double t, unsigned int secIdx, const ColumnPosition& colPos,
 		const unsigned int nStates, StateType const* y, ResidualType* res, const FactorType& factor, LinearBufferAllocator workSpace) const
 	{
-		if (!actsOnOnePhaseOf(nStates))
-			return -1;
+		requireFittingGroup(false, nStates);
 
 		typename ParamHandler_t::ParamsHandle const p = _paramHandler.update(t, secIdx, colPos, _nComp, _nBoundStates, workSpace);
 
@@ -880,8 +927,7 @@ protected:
 	void jacobianFluxImpl(double t, unsigned int secIdx, const ColumnPosition& colPos, const unsigned int nStates,
 		double const* y, double factor, const RowIterator& jac, LinearBufferAllocator workSpace) const
 	{
-		if (!actsOnOnePhaseOf(nStates))
-			return;
+		requireFittingGroup(false, nStates);
 
 		typename ParamHandler_t::ParamsHandle const p = _paramHandler.update(t, secIdx, colPos, _nComp, _nBoundStates, workSpace);
 
@@ -918,11 +964,6 @@ protected:
 	}
 
 	/**
-	 * @brief Whether the reaction acts on the liquid and on the bound states at once
-	 */
-	inline bool actsAcrossPhases() const CADET_NOEXCEPT { return (_nLiquidRows > 0) && (_nSolidRows > 0); }
-
-	/**
 	 * @brief Adds @f$ \alpha \sum_j \nu_{ij} \varphi_j @f$ for a block of rows of the stoichiometric matrix
 	 * @param [in] firstRow First row of the block
 	 * @param [in] nRows Number of rows in the block
@@ -951,8 +992,7 @@ protected:
 		StateType const* yLiquid, StateType const* ySolid, ResidualType* resLiquid, ResidualType* resSolid,
 		double factor, LinearBufferAllocator workSpace) const
 	{
-		if (!actsAcrossPhases())
-			return -1;
+		requireFittingGroup(true, 0);
 
 		typename ParamHandler_t::ParamsHandle const p = _paramHandler.update(t, secIdx, colPos, _nComp, _nBoundStates, workSpace);
 
@@ -991,8 +1031,7 @@ protected:
 		double const* ySolid, double factor, const RowIteratorLiquid& jacLiquid, const RowIteratorSolid& jacSolid,
 		LinearBufferAllocator workSpace) const
 	{
-		if (!actsAcrossPhases())
-			return;
+		requireFittingGroup(true, 0);
 
 		typename ParamHandler_t::ParamsHandle const p = _paramHandler.update(t, secIdx, colPos, _nComp, _nBoundStates, workSpace);
 
