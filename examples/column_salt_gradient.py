@@ -1,28 +1,32 @@
 """Acetate buffer in a chromatography column under a rising salt gradient.
 
 A half-neutralised acetate buffer (50 mM acetic acid with 50 mM sodium acetate)
-flows through a column while the NaCl in the feed ramps from 0 to 500 mol/m^3.
+flows through a column while the NaCl in the feed ramps from 0 to 2000 mol/m^3.
 The proton transfer HAc <-> Ac- + H+ is a rapid-equilibrium reaction, so the
 solver holds it at equilibrium at every point of the column.
 
-With Davies activity coefficients the rising ionic strength lowers gamma for
-the ions, which raises the apparent dissociation constant: the buffer keeps its
-acid/base ratio, so the free proton concentration has to rise. p[H] falls by
-about 0.1. With ideal activities the same column shows no salt effect at all.
+The buffer keeps its acid/base ratio, so p[H] follows the activity coefficients
+of its two ions: p[H] = pKa + log10(gamma(H+) gamma(Ac-)). With SIT activity
+coefficients p[H] falls by 0.090, to a minimum at I = 426 mol/m^3, as the ionic
+atmosphere of the salt stabilises both ions. Above that the specific
+interactions of H+ with Cl- and of Ac- with Na+ take over, and by the end of the
+run, at I = 1970 mol/m^3 at the outlet, p[H] stands 0.094 above where it
+started. With ideal activities the same column shows no salt effect at all.
+
+Davies has no specific interactions, only a -0.3*I term that is the same for
+every salt. It stays within 0.017 of SIT up to its limit of about 0.5 M. Above
+that the term takes over and carries p[H] to 0.079 above SIT by the end, past
+even the ideal value: the equation outside its range, not the chemistry.
 
 p[H] = -log10(c(H+) / c0) is the concentration the column transports. A glass
-electrode reads the activity pH instead, which carries only gamma(H+) and so
-shifts about half as much.
-
-Above I ~ 0.4 M the curve turns back up. That is not chemistry: it is the
--0.3*I term of the Davies equation taking over, which is why the equation is
-only trusted to about 0.5 M.
+electrode reads the activity pH instead, which at this 1:1 ratio is
+pKa + log10(gamma(Ac-)) and leaves gamma(H+) out.
 
 The column is discretised with 100 finite-volume cells, or with --method DG by
 discontinuous Galerkin: polynomials of degree 4 on 20 elements. Both take about
-a second and differ by about 2e-5 in p[H]. Doubling the DG elements moves p[H]
-by less than 1e-7, so on this smooth gradient the 2e-5 is the error of the
-finite volumes.
+a second for each activity model and differ by about 7e-5 in p[H]. Doubling the
+DG elements moves p[H] by less than 1e-7, so on this smooth gradient the 7e-5
+is the error of the finite volumes.
 
 Run from the repository root:
 
@@ -49,11 +53,20 @@ import reactions as rx
 from reactions import common
 
 T = 298.15                  # K
-SALT_MAX = 500.0            # mol/m^3 NaCl in the feed at the end of the ramp
+SALT_MAX = 2000.0           # mol/m^3 NaCl in the feed at the end of the ramp
 EQUILIBRATE_END = 500.0     # s of buffer alone before the ramp starts
 T_END = 3000.0              # s
 FLOW = 4e-8                 # m^3/s, a 100 s residence time in the column below
 DAVIES_LIMIT = 500.0        # mol/m^3, where the Davies equation stops being trusted
+
+# The activity models compared. SIT takes its interaction coefficients from
+# reactions.common, which has them for every pair of ions of opposite charge
+# here: H+ with Cl-, and Na+ with Ac- and with Cl-.
+ACTIVITY = {
+    "SIT": rx.ActivityCoefficientSIT(common.SIT_EPSILON),
+    "Davies": rx.ActivityCoefficientDavies(),
+    "Ideal": rx.ActivityCoefficientIdeal(),
+}
 
 # The build fixes the binary's filename, so that is what PATH is searched for.
 BINARY = os.environ.get("SIMULATOR_CLI") or shutil.which("cadet-cli")
@@ -235,20 +248,28 @@ def plot(results: dict, path: Path) -> None:
         print("matplotlib is not installed, so no figure was saved.")
         return
 
-    text, text_muted, grid = "#191919", "#666666", "#e6e6e6"
-    style = {"Davies": ("#257de0", "-"), "Ideal": ("#f47230", "--")}
+    from reactions.plots import COLORS, GRID as grid, MUTED as text_muted, TEXT as text
+
+    # Each model keeps its colour from before SIT joined, in the palette's order.
+    style = {"Davies": (COLORS[0], "-"), "Ideal": (COLORS[1], "--"), "SIT": (COLORS[2], "-")}
 
     fig, ax = plt.subplots(figsize=(7.0, 4.2), dpi=150)
     for label, (strength, ph) in results.items():
         color, dash = style[label]
         ax.plot(strength, ph, color=color, linestyle=dash, linewidth=1.6, label=label)
-        ax.annotate(label, (strength[-1], ph[-1]), xytext=(6, 0),
-                    textcoords="offset points", va="center", fontsize=9, color=text)
+        # Each line is labelled at its end, except the flat ideal one: Davies
+        # ends next to it, so it is labelled above its start instead.
+        if label == "Ideal":
+            ax.annotate(label, (strength[0], ph[0]), xytext=(0, 4), textcoords="offset points",
+                        ha="left", va="bottom", fontsize=9, color=text)
+        else:
+            ax.annotate(label, (strength[-1], ph[-1]), xytext=(6, 0),
+                        textcoords="offset points", va="center", fontsize=9, color=text)
 
     ax.axvline(DAVIES_LIMIT, color=text_muted, linewidth=0.8, linestyle=":")
-    ax.annotate("Davies trusted to ~0.5 M", (DAVIES_LIMIT, 0.55),
-                xycoords=("data", "axes fraction"), xytext=(-5, 0),
-                textcoords="offset points", ha="right", va="center",
+    ax.annotate("Davies trusted to ~0.5 M", (DAVIES_LIMIT, 0.78),
+                xycoords=("data", "axes fraction"), xytext=(5, 0),
+                textcoords="offset points", ha="left", va="center",
                 fontsize=8, color=text_muted)
 
     right = max(s[-1] for s, _ in results.values())
@@ -264,7 +285,7 @@ def plot(results: dict, path: Path) -> None:
     for side in ("left", "bottom"):
         ax.spines[side].set_color(text_muted)
     ax.tick_params(colors=text_muted, labelcolor=text)
-    ax.legend(frameon=False, labelcolor=text, loc="center right")
+    ax.legend(frameon=False, labelcolor=text, loc="lower right")
 
     fig.tight_layout()
     fig.savefig(path)
@@ -282,8 +303,7 @@ def main(argv: list[str] | None = None) -> int:
 
     print(f"Column discretised with {DESCRIPTIONS[method]}.\n")
     results, outlets = {}, {}
-    for label, activity in (("Davies", rx.ActivityCoefficientDavies()),
-                            ("Ideal", rx.ActivityCoefficientIdeal())):
+    for label, activity in ACTIVITY.items():
         model = build_model(activity)
         c_feed = feed(model)
         out = run(column_config(model, c_feed, method))
@@ -297,20 +317,24 @@ def main(argv: list[str] | None = None) -> int:
         outlets[label] = out
 
     times = np.linspace(0.0, T_END, 301)
-    salt = outlets["Davies"][:, 4]
-    strength, davies = results["Davies"]
-    ideal = results["Ideal"][1]
+    salt = outlets["SIT"][:, model.species_names.index("Cl-")]
+    strength, sit = results["SIT"]
+    davies, ideal = results["Davies"][1], results["Ideal"][1]
 
     print(f"\n{'t [s]':>7} {'Cl- [mol/m3]':>13} {'I [mol/m3]':>11} "
-          f"{'p[H] Davies':>12} {'p[H] ideal':>11}")
+          f"{'p[H] SIT':>9} {'p[H] Davies':>12} {'p[H] ideal':>11}")
     for i in range(0, len(times), 30):
         print(f"{times[i]:7.0f} {max(salt[i], 0.0):13.1f} {strength[i]:11.1f} "
-              f"{davies[i]:12.4f} {ideal[i]:11.4f}")
+              f"{sit[i]:9.4f} {davies[i]:12.4f} {ideal[i]:11.4f}")
 
-    lowest = int(np.argmin(davies))
-    print(f"\nDavies p[H] falls from {davies[0]:.4f} to a minimum of "
-          f"{davies[lowest]:.4f} at I = {strength[lowest]:.0f} mol/m^3, "
-          f"a shift of {davies[lowest] - davies[0]:+.4f}.")
+    lowest = int(np.argmin(sit))
+    print(f"\nSIT p[H] falls from {sit[0]:.4f} to a minimum of {sit[lowest]:.4f} "
+          f"at I = {strength[lowest]:.0f} mol/m^3, a shift of {sit[lowest] - sit[0]:+.4f},")
+    print(f"then rises to {sit[-1]:.4f} at I = {strength[-1]:.0f} mol/m^3, "
+          f"{sit[-1] - sit[0]:+.4f} from the start.")
+    within = strength <= DAVIES_LIMIT
+    print(f"Davies stays within {np.max(np.abs(davies - sit)[within]):.3f} of SIT up to "
+          f"I = {DAVIES_LIMIT:.0f} mol/m^3 and ends {davies[-1] - sit[-1]:+.3f} from it.")
     print(f"Ideal p[H] stays within {np.ptp(ideal):.1e} of {ideal[0]:.4f}.")
 
     plot(results, Path(__file__).with_suffix(".png"))

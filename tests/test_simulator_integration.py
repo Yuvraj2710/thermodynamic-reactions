@@ -442,32 +442,59 @@ def test_rapid_equilibrium_with_sit_holds_through_a_salt_ramp_to_2_molar():
     assert p_h[-1] == pytest.approx(p_h[0] + 0.094, abs=0.005)
 
 
-def test_the_column_example_agrees_between_finite_volumes_and_dg():
-    # examples/column_salt_gradient.py runs with either discretisation. Both hold
-    # the acetate total and differ by about 2e-5 in p[H]. Doubling the DG elements
-    # moves p[H] by less than 1e-7, so the difference is the error of the 100
-    # finite-volume cells.
+def _column_example():
+    """examples/column_salt_gradient.py, loaded as a module."""
     path = Path(__file__).resolve().parent.parent / "examples" / "column_salt_gradient.py"
     spec = importlib.util.spec_from_file_location("example_column_salt_gradient", path)
     column = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(column)
+    return column
 
-    model = column.build_model(rx.ActivityCoefficientDavies())
+
+def _column_example_run(column, label, method="DG", refine=None):
+    """The example's column under one of its activity models: the model, the
+    outlet and the outlet p[H]. The acetate total is held to the relative
+    tolerance of 1e-8 on salt that reaches 2000 mol/m^3."""
+    model = column.build_model(column.ACTIVITY[label])
     c_feed = column.feed(model)
+    config = column.column_config(model, c_feed, method)
+    config["model"]["unit_001"]["discretization"].update(refine or {})
+    out = column.run(config)
     names = model.species_names
-    p_h = {}
-    for label, method, refine in (("FV", "FV", {}), ("DG", "DG", {}),
-                                  ("DG, 40 elements", "DG", {"NELEM": 40})):
-        config = column.column_config(model, c_feed, method)
-        config["model"]["unit_001"]["discretization"].update(refine)
-        out = column.run(config)
-        acetate = out[:, names.index("HAc")] + out[:, names.index("Ac-")]
-        assert np.max(np.abs(acetate - (c_feed[0] + c_feed[1]))) < 1e-8
-        p_h[label] = column.p_h(model, out)
+    acetate = out[:, names.index("HAc")] + out[:, names.index("Ac-")]
+    assert np.max(np.abs(acetate - (c_feed[0] + c_feed[1]))) < 1e-5
+    return model, out, column.p_h(model, out)
 
-    assert np.max(np.abs(p_h["FV"] - p_h["DG"])) == pytest.approx(2e-5, rel=0.25)
+
+def test_the_column_example_agrees_between_finite_volumes_and_dg():
+    # examples/column_salt_gradient.py runs with either discretisation. With SIT
+    # both differ by about 7e-5 in p[H]. Doubling the DG elements moves p[H] by
+    # less than 1e-7, so the difference is the error of the 100 finite-volume
+    # cells. p[H] falls by 0.090 and ends 0.094 above where it started.
+    column = _column_example()
+    p_h = {label: _column_example_run(column, "SIT", method, refine)[2]
+           for label, method, refine in (("FV", "FV", {}), ("DG", "DG", {}),
+                                         ("DG, 40 elements", "DG", {"NELEM": 40}))}
+
+    assert np.max(np.abs(p_h["FV"] - p_h["DG"])) == pytest.approx(7e-5, rel=0.25)
     assert np.max(np.abs(p_h["DG, 40 elements"] - p_h["DG"])) < 1e-7
-    assert p_h["DG"][0] - p_h["DG"].min() == pytest.approx(0.10, abs=0.01)
+    assert p_h["DG"][0] - p_h["DG"].min() == pytest.approx(0.090, abs=0.0005)
+    assert p_h["DG"][-1] - p_h["DG"][0] == pytest.approx(0.094, abs=0.0005)
+
+
+def test_davies_follows_sit_in_the_column_example_only_within_its_range():
+    # Davies stays within 0.017 of SIT up to its limit of about 0.5 M. Above it the
+    # -0.3*I term carries p[H] 0.079 above SIT by the end, past the ideal value.
+    column = _column_example()
+    model, out, sit = _column_example_run(column, "SIT")
+    davies = _column_example_run(column, "Davies")[2]
+    ideal = _column_example_run(column, "Ideal")[2]
+
+    within = column.ionic_strength(model, out) <= column.DAVIES_LIMIT
+    assert np.max(np.abs(davies - sit)[within]) == pytest.approx(0.017, abs=0.0005)
+    assert davies[-1] - sit[-1] == pytest.approx(0.079, abs=0.0005)
+    assert davies[-1] > ideal[-1]
+    assert np.ptp(ideal) < 1e-12
 
 
 def test_ideal_column_shows_no_salt_effect():

@@ -298,21 +298,24 @@ where the built solver is available.
 ### A column with a salt gradient
 
 [`examples/column_salt_gradient.py`][column-script] runs an acetate
-buffer through a column while the salt in the feed ramps to 500 mol/m³, with the proton
+buffer through a column while the salt in the feed ramps to 2000 mol/m³, with the proton
 transfer held at rapid equilibrium throughout:
 
-![p[H] against ionic strength for Davies and ideal activities][column-figure]
+![p[H] against ionic strength for SIT, Davies and ideal activities][column-figure]
 
-With Davies activities p[H] falls by about 0.10 as the ionic strength rises: the buffer
-keeps its acid/base ratio while the activity coefficients of the ions drop, so the free
-proton concentration has to rise. With ideal activities the same column shows no salt
-effect at all. The upturn above 0.4 M is the Davies equation leaving its range of
-validity, not chemistry; `ActivityCoefficientSIT` holds to about 3.5 M.
+With SIT activities, which hold to about 3.5 M, p[H] first falls by 0.09 as the ionic
+strength rises: the buffer keeps its acid/base ratio while the activity coefficients of the
+ions drop, so the free proton concentration has to rise. Above about 0.4 M the specific
+interactions of H⁺ with Cl⁻ and of Ac⁻ with Na⁺ take over, and near 2 M p[H] ends 0.09
+above where it started. Davies follows SIT to within 0.02 up to its limit of about 0.5 M,
+then overshoots: by the end it is 0.08 above SIT and past even the ideal value. With ideal
+activities the same column shows no salt effect at all.
 
 Rapid equilibrium in a column needs `COLUMN_MODEL_1D` and an initial state already at
 equilibrium; [`cpp/README.md`][cpp-rapid-equilibrium] has the details. The column is
 discretised with finite volumes, or with `--method DG` by discontinuous Galerkin: both take
-about a second and differ by about 2e-5 in p[H], the error of the 100 finite-volume cells.
+about a second per activity model and differ by about 7e-5 in p[H], the error of the 100
+finite-volume cells.
 
 ### A pH sweep through phosphate
 
@@ -414,7 +417,7 @@ reactions are added.
 
 ## Validation
 
-490 tests, including the reference cases:
+491 tests, including the reference cases:
 
 - `K = 4` with 1000 mol/m³ of A gives exactly 200/800
 - Davies `gamma(H+)` at `I = 150 mM`, 25 °C is 0.7600
