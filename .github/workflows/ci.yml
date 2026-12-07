@@ -152,7 +152,7 @@ jobs:
         env:
           DESCRIPTION: ${{ steps.summary.outputs.description }}
         run: >-
-          gh api "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA"
+          gh api --silent "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA"
           -f state=success -f context=coverage/project -f description="$DESCRIPTION"
           -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
 
