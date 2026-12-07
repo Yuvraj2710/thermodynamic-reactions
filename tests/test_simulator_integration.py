@@ -737,10 +737,11 @@ def _one_reaction_per_group():
     }
 
 
-def _tank_with_reaction_in(group, reaction):
-    """The exchange tank, three components and two bound states, with the reaction in the
-    tank's own liquid or in the solid or cross_phase group of its particles."""
-    config = _tank_with_resin([10.0, 20.0, 50.0], [1, 1, 0], [100.0, 0.0], "solid", reaction)
+def _tank_with_reaction_in(group, reaction, nbound=(1, 1, 0)):
+    """The exchange tank, three components and by default two bound states, with the
+    reaction in the tank's own liquid or in the solid or cross_phase group of its particles."""
+    init_q = [100.0] + [0.0] * (sum(nbound) - 1)
+    config = _tank_with_resin([10.0, 20.0, 50.0], list(nbound), init_q, "solid", reaction)
     unit = config["model"]["unit_000"]
     particle = unit["particle_type_000"]
     del particle["NREAC_SOLID"], particle["solid_reaction_000"]
@@ -767,3 +768,22 @@ def test_a_reaction_in_a_group_that_does_not_fit_is_refused(fits, group):
     # bound states every misplacement shows before time integration starts.
     message = simulator_error(_tank_with_reaction_in(group, _one_reaction_per_group()[fits]))
     assert f"belongs in a {fits}_reaction group, but sits in a {group}_reaction group" in message
+
+
+@pytest.mark.parametrize("group", ["liquid", "solid"])
+def test_a_reaction_across_the_phases_is_refused_with_a_bound_state_per_component(group):
+    # With a bound state for each component, the liquid and the solid groups hand a
+    # reaction as many states as each other, so the message cannot say which of the two
+    # it sits in. Neither calls the combined methods, though, so a reaction across the
+    # phases is still refused in both.
+    exchange = rx.ReactionModel(
+        [rx.Component("Na+", charge=+1), rx.Component("Ca2+", charge=+2), rx.Component("Cl-", charge=-1),
+         rx.Component("RNa"), rx.Component("R2Ca"), rx.Component("RCl")],
+        [rx.ThermodynamicReaction("Ca2+ + 2 RNa <-> R2Ca + 2 Na+", mode="kinetic",
+                                  equilibrium_constant=rx.EquilibriumConstant(4.0),
+                                  rate_constant=rx.RateConstantFixed(1.0))])
+    reaction = rx.to_simulator_reaction(exchange, bound=["RNa", "R2Ca", "RCl"],
+                                        phase_ratio=TANK_PHASE_RATIO)
+    message = simulator_error(_tank_with_reaction_in(group, reaction, nbound=(1, 1, 1)))
+    assert ("belongs in a cross_phase_reaction group, but sits in a liquid_reaction or "
+            "solid_reaction group") in message
