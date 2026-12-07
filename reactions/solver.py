@@ -167,6 +167,58 @@ def _moiety_basis(stoichiometry: np.ndarray) -> np.ndarray:
     return basis.T
 
 
+def _direct_solve(a: np.ndarray, b: np.ndarray) -> Optional[np.ndarray]:
+    """The solution of a x = b for a square, non-singular a; None otherwise.
+
+    An LU solve costs a fraction of the SVD behind np.linalg.lstsq on the small
+    systems of an equilibrium solve. None leaves the caller to fall back on least
+    squares: for a system that is not square, or one so close to singular that
+    the solve fails or overflows.
+    """
+    if a.shape[0] != a.shape[1]:
+        return None
+    try:
+        x = np.linalg.solve(a, b)
+    except np.linalg.LinAlgError:
+        return None
+    return x if np.isfinite(x).all() else None
+
+
+def _line_search(
+    residual: Callable[[np.ndarray], np.ndarray],
+    y: np.ndarray,
+    step: np.ndarray,
+    norm: float,
+) -> Optional[tuple[np.ndarray, np.ndarray, float]]:
+    """The first point along step from y that reduces the residual enough.
+
+    The step is cut so that no ln(c) moves by more than MAX_LOG_STEP, then halved
+    until the norm of the residual, norm at y, falls by enough. Returns the point,
+    its residual and their norm, or None if no step down to 1e-10 of the full one
+    reduces it.
+    """
+    largest = np.max(np.abs(step))
+    shrink = 1.0
+    if largest > MAX_LOG_STEP:
+        shrink = MAX_LOG_STEP / largest
+        step = step * shrink
+
+    alpha = 1.0
+    while alpha > 1e-10:
+        y_trial = y + alpha * step
+        r_trial = residual(y_trial)
+        norm_trial = np.linalg.norm(r_trial)
+        # Sufficient decrease, measured against what this step promises. A
+        # step cut down to MAX_LOG_STEP promises only that fraction of the
+        # full Newton reduction; asking for the full one would refuse the
+        # steady e^10-per-step progress of a species climbing from trace
+        # level through a residual that is exponential in ln(c).
+        if norm_trial < (1.0 - 1e-4 * alpha * shrink) * norm:
+            return y_trial, r_trial, norm_trial
+        alpha *= 0.5
+    return None
+
+
 def _equilibrate(
     model: ReactionModel,
     c: np.ndarray,
@@ -187,8 +239,10 @@ def _equilibrate(
     exact gradient, all taken at one evaluation of the model; a reaction that
     offers none is differenced. The rows of thermodynamic reactions and their
     gradients come from one matrix product each, with ln K worked out once for
-    the solve. Returns the full concentration vector with the free species at
-    equilibrium.
+    the solve. Independent reactions make the Jacobian square, one row per free
+    species, and each Newton step is then a direct solve; dependent ones, as
+    around a cycle, add rows, and the step is taken by least squares. Returns
+    the full concentration vector with the free species at equilibrium.
 
     activities maps a free species, by index, to the ln(a) it is held at, as a
     pH holds the proton's. Each adds the row ln(a) - ln(a_held), solved together
@@ -202,7 +256,11 @@ def _equilibrate(
     # change that reaches them. It is a no-op when the totals were taken from
     # the guess, as in solve_equilibrium, but helps between the time steps of
     # simulate(). A species the move would drive negative is halved instead.
-    shift = np.linalg.lstsq(moieties.T, targets - moieties.T @ c[free], rcond=None)[0]
+    # The moieties are independent columns, so that change is M x with
+    # (MᵀM) x = t - Mᵀc, one equation per total.
+    gap = targets - moieties.T @ c[free]
+    x = _direct_solve(moieties.T @ moieties, gap)
+    shift = moieties @ x if x is not None else np.linalg.lstsq(moieties.T, gap, rcond=None)[0]
     moved = c[free] + shift
     c[free] = np.where(moved > 0.0, moved, 0.5 * c[free])
 
@@ -341,33 +399,21 @@ def _equilibrate(
             block[linear] = (moieties[:, linear] * c_free[:, None]).T / scale[linear, None]
         jac[n_held:n_held + n_conserved, :] = block
 
-        step = np.linalg.lstsq(jac, -r, rcond=None)[0]
-        largest = np.max(np.abs(step))
-        shrink = 1.0
-        if largest > MAX_LOG_STEP:
-            shrink = MAX_LOG_STEP / largest
-            step *= shrink
-
-        alpha = 1.0
-        while alpha > 1e-10:
-            y_trial = y + alpha * step
-            r_trial = residual(y_trial)
-            norm_trial = np.linalg.norm(r_trial)
-            # Sufficient decrease, measured against what this step promises. A
-            # step cut down to MAX_LOG_STEP promises only that fraction of the
-            # full Newton reduction; asking for the full one would refuse the
-            # steady e^10-per-step progress of a species climbing from trace
-            # level through a residual that is exponential in ln(c).
-            if norm_trial < (1.0 - 1e-4 * alpha * shrink) * norm:
-                break
-            alpha *= 0.5
-        else:
+        # A square Jacobian is solved directly. Least squares takes the step when
+        # dependent reactions make the system taller than it is wide, and when a
+        # square one is singular to working precision: a direct step is then made
+        # of rounding, and the line search refuses it.
+        step = _direct_solve(jac, -r)
+        accepted = None if step is None else _line_search(residual, y, step, norm)
+        if accepted is None:
+            accepted = _line_search(residual, y, np.linalg.lstsq(jac, -r, rcond=None)[0], norm)
+        if accepted is None:
             raise ConvergenceError(
                 f"solve_equilibrium stalled after {iteration} iterations: no step "
                 f"reduces the residual (largest component {np.max(np.abs(r)):.2e}, "
                 f"tolerance {tol:.0e})"
             )
-        y, r, norm = y_trial, r_trial, norm_trial
+        y, r, norm = accepted
 
     if not np.max(np.abs(r)) < tol:
         raise ConvergenceError(

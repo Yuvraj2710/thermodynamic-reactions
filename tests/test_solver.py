@@ -15,6 +15,7 @@ from reactions.reactions import (
     ReactionModel,
     ThermodynamicReaction,
 )
+import reactions.solver as solver_module
 from reactions.solver import ConvergenceError, simulate, solve_equilibrium
 
 
@@ -315,6 +316,69 @@ def test_newton_steps_cost_the_same_however_many_species(build, c0, prescribed):
     few = _model_evaluations(build(), c0, prescribed=prescribed)
     many = _model_evaluations(build(idle=10), {**c0, **idle}, prescribed=prescribed)
     assert many == few
+
+
+PHOSPHATE_START = {"H2PO4-": 50.0, "HPO4-2": 50.0, "H+": 1e-4, "OH-": 1e-4}
+PHOSPHATE_WATER = {"H2O": 1000.0 / 0.018015}
+
+
+def test_independent_reactions_are_solved_without_least_squares(monkeypatch):
+    # Independent reactions give a square system, one row per free species, and
+    # a direct solve of it costs a fraction of least squares. That holds for the
+    # Newton steps and for the move onto the totals that starts each solve in
+    # simulate, where a kinetic reaction keeps changing them.
+    shapes = []
+    lstsq = np.linalg.lstsq
+
+    def counted(a, b, rcond=None):
+        shapes.append(a.shape)
+        return lstsq(a, b, rcond=rcond)
+
+    monkeypatch.setattr(np.linalg, "lstsq", counted)
+    solve_equilibrium(_phosphate_buffer(), PHOSPHATE_START, prescribed=PHOSPHATE_WATER)
+    model = ReactionModel([Component("X"), Component("A"), Component("B")], [
+        MassActionReaction("X -> A", kf=1.0),
+        ThermodynamicReaction("A <-> B", mode="equil", equilibrium_constant=EquilibriumConstant(3.0)),
+    ])
+    c_x, c_a, c_b = simulate(model, {"X": 10.0, "A": 1.0}, t_span=(0.0, 2.0), n_points=5).y
+    assert shapes == []
+    assert c_b[-1] / c_a[-1] == pytest.approx(3.0, rel=1e-10)
+    assert c_x[-1] + c_a[-1] + c_b[-1] == pytest.approx(11.0, rel=1e-10)
+
+
+def test_least_squares_reaches_the_same_equilibrium(monkeypatch):
+    # Least squares stays as the fallback, so it has to agree with the direct
+    # solve wherever both apply.
+    direct = solve_equilibrium(_phosphate_buffer(), PHOSPHATE_START, prescribed=PHOSPHATE_WATER)
+    monkeypatch.setattr(solver_module, "_direct_solve", lambda a, b: None)
+    fallback = solve_equilibrium(_phosphate_buffer(), PHOSPHATE_START, prescribed=PHOSPHATE_WATER)
+    for name, value in direct.items():
+        assert fallback[name] == pytest.approx(value, rel=1e-9), name
+
+
+def test_least_squares_takes_over_from_a_direct_step_that_fails(monkeypatch, ab_equilibrium_model):
+    # A square system singular to working precision gives a direct step made of
+    # rounding. Turned uphill here, the step fails the line search, and least
+    # squares has to take over rather than the solve stall.
+    real = solver_module._direct_solve
+
+    def uphill(a, b):
+        x = real(a, b)
+        return None if x is None else -x
+
+    monkeypatch.setattr(solver_module, "_direct_solve", uphill)
+    result = solve_equilibrium(ab_equilibrium_model, c0={"A": 500.0, "B": 500.0})
+    assert result["A"] == pytest.approx(200.0, rel=1e-10)
+    assert result["B"] == pytest.approx(800.0, rel=1e-10)
+
+
+def test_direct_solve_leaves_what_it_cannot_solve_to_least_squares():
+    assert solver_module._direct_solve(np.ones((2, 3)), np.ones(2)) is None
+    assert solver_module._direct_solve(np.array([[1.0, 2.0], [2.0, 4.0]]), np.ones(2)) is None
+    assert solver_module._direct_solve(np.diag([1e-300, 1.0]), np.array([1e10, 1.0])) is None
+    np.testing.assert_allclose(
+        solver_module._direct_solve(np.array([[2.0, 1.0], [0.0, 4.0]]), np.array([4.0, 4.0])),
+        [1.5, 1.0])
 
 
 class _NoGradient(ThermodynamicReaction):
