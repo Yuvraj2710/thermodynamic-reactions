@@ -115,7 +115,7 @@ state. The feed is not affected and may be off equilibrium, since the column equ
 what flows in. Compute `INIT_C` with `reactions.solve_equilibrium`, as
 [`examples/column_salt_gradient.py`](../examples/column_salt_gradient.py) does. That
 example runs with FV (100 cells) or, given `--method DG`, with DG (degree 4 on 20
-elements); both take about a second and differ by about 2e-5 in p[H].
+elements); both take about a second per activity model and differ by about 7e-5 in p[H].
 
 Where rapid equilibrium is unavailable, use a kinetic reaction with a large `THERMO_KFWD`.
 Since `k_r` is derived as `k_f / K`, a fast kinetic reaction relaxes onto the same
