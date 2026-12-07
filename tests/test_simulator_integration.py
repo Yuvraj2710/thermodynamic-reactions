@@ -10,6 +10,7 @@ one automatic differentiation produces, and that it holds up inside a column.
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import shutil
 import subprocess
@@ -361,6 +362,34 @@ def test_rapid_equilibrium_holds_throughout_a_column_salt_gradient():
     # about -0.10 between the feed and the Davies minimum near I = 0.4 M.
     p_h = -np.log10(out[:, names.index("H+")] / rx.C_STANDARD)
     assert p_h.min() < p_h[0] - 0.09
+
+
+def test_the_column_example_agrees_between_finite_volumes_and_dg():
+    # examples/column_salt_gradient.py runs with either discretisation. Both hold
+    # the acetate total and differ by about 2e-5 in p[H]. Doubling the DG elements
+    # moves p[H] by less than 1e-7, so the difference is the error of the 100
+    # finite-volume cells.
+    path = Path(__file__).resolve().parent.parent / "examples" / "column_salt_gradient.py"
+    spec = importlib.util.spec_from_file_location("example_column_salt_gradient", path)
+    column = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(column)
+
+    model = column.build_model(rx.ActivityCoefficientDavies())
+    c_feed = column.feed(model)
+    names = model.species_names
+    p_h = {}
+    for label, method, refine in (("FV", "FV", {}), ("DG", "DG", {}),
+                                  ("DG, 40 elements", "DG", {"NELEM": 40})):
+        config = column.column_config(model, c_feed, method)
+        config["model"]["unit_001"]["discretization"].update(refine)
+        out = column.run(config)
+        acetate = out[:, names.index("HAc")] + out[:, names.index("Ac-")]
+        assert np.max(np.abs(acetate - (c_feed[0] + c_feed[1]))) < 1e-8
+        p_h[label] = column.p_h(model, out)
+
+    assert np.max(np.abs(p_h["FV"] - p_h["DG"])) == pytest.approx(2e-5, rel=0.25)
+    assert np.max(np.abs(p_h["DG, 40 elements"] - p_h["DG"])) < 1e-7
+    assert p_h["DG"][0] - p_h["DG"].min() == pytest.approx(0.10, abs=0.01)
 
 
 def test_ideal_column_shows_no_salt_effect():
