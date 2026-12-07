@@ -127,6 +127,18 @@ def run_simulation(model, output="unit_000/SOLUTION_BULK"):
             return np.array(f[f"/output/solution/{output}"])
 
 
+def simulator_error(model):
+    """Runs a model the simulator has to refuse and returns what it printed."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "sim.h5"
+        with h5py.File(path, "w") as f:
+            _write(f, "/input", model)
+        result = subprocess.run([SIMULATOR_CLI, str(path)], capture_output=True, text=True)
+
+    assert result.returncode != 0, "the simulator ran a model it should have refused"
+    return result.stdout + result.stderr
+
+
 KF, KEQ = 1.0, 2.0
 
 
@@ -704,3 +716,54 @@ def test_ion_exchange_in_a_column_loads_the_resin_to_equilibrium_and_closes_the_
         gained = held(-1) - held(0)
         net_inflow = np.trapezoid(flow * (feed[comp] - outlet[:, comp]), t)
         assert net_inflow == pytest.approx(gained, rel=1e-6)
+
+
+# ── in the wrong group ────────────────────────────────────────
+
+def _one_reaction_per_group():
+    """A reaction for each group: in the liquid, among the bound states, across both."""
+    kinetic = {"mode": "kinetic", "equilibrium_constant": rx.EquilibriumConstant(4.0),
+               "rate_constant": rx.RateConstantFixed(1.0)}
+    liquid = rx.ReactionModel(
+        [rx.Component("Na+", charge=+1), rx.Component("Ca2+", charge=+2), rx.Component("Cl-", charge=-1)],
+        [rx.ThermodynamicReaction("2 Na+ <-> Ca2+", **kinetic)])
+    bound = rx.ReactionModel([rx.Component("RNa"), rx.Component("R2Ca")],
+                             [rx.ThermodynamicReaction("2 RNa <-> R2Ca", **kinetic)])
+    return {
+        "liquid": rx.to_simulator_reaction(liquid),
+        "solid": rx.to_simulator_reaction(bound, bound=EXCHANGE_BOUND),
+        "cross_phase": rx.to_simulator_reaction(_exchange("kinetic", rx.ActivityCoefficientDavies()),
+                                                bound=EXCHANGE_BOUND, phase_ratio=TANK_PHASE_RATIO),
+    }
+
+
+def _tank_with_reaction_in(group, reaction):
+    """The exchange tank, three components and two bound states, with the reaction in the
+    tank's own liquid or in the solid or cross_phase group of its particles."""
+    config = _tank_with_resin([10.0, 20.0, 50.0], [1, 1, 0], [100.0, 0.0], "solid", reaction)
+    unit = config["model"]["unit_000"]
+    particle = unit["particle_type_000"]
+    del particle["NREAC_SOLID"], particle["solid_reaction_000"]
+    host = unit if group == "liquid" else particle
+    host[f"NREAC_{group.upper()}"] = 1
+    host[f"{group}_reaction_000"] = reaction
+    return config
+
+
+@pytest.mark.parametrize("group", ["liquid", "solid", "cross_phase"])
+def test_each_reaction_runs_in_the_group_that_fits_it(group):
+    run_simulation(_tank_with_reaction_in(group, _one_reaction_per_group()[group]))
+
+
+@pytest.mark.parametrize("fits, group", [
+    ("liquid", "solid"), ("liquid", "cross_phase"),
+    ("solid", "liquid"), ("solid", "cross_phase"),
+    ("cross_phase", "liquid"), ("cross_phase", "solid"),
+])
+def test_a_reaction_in_a_group_that_does_not_fit_is_refused(fits, group):
+    # The solver ignores what a reaction's residual returns, so a reaction in the wrong
+    # group was left out without a word and the simulation ran without it. Each group
+    # hands a reaction its states in its own way, and with three components against two
+    # bound states every misplacement shows before time integration starts.
+    message = simulator_error(_tank_with_reaction_in(group, _one_reaction_per_group()[fits]))
+    assert f"belongs in a {fits}_reaction group, but sits in a {group}_reaction group" in message

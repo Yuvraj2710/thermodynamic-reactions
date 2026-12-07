@@ -150,9 +150,11 @@ The stoichiometries given decide where the reaction runs:
 | `THERMO_STOICHIOMETRY_SOLID` | among the bound states of a particle type | `solid_reaction_XXX` |
 | both | between a particle type's liquid and its bound states | `cross_phase_reaction_XXX` |
 
-The solver does not tell a reaction which group it sits in, so the group has to match the
-fields as in the table; the docstring of `to_simulator_reaction` says which group its result
-is for.
+A reaction in a group that does not fit its fields is refused before the simulation
+integrates, with an error that names the group it belongs in. The one misplacement that
+gets through is a reaction of the liquid in a `solid_reaction_XXX` group, or of the bound
+states in a `liquid_reaction_XXX` group, when the particle type has as many bound states as
+components. The docstring of `to_simulator_reaction` says which group its result is for.
 
 The rows are the components followed by the bound states, in the solver's order: component
 by component, as `NBOUND` counts them. A bound state has an ideal activity,
@@ -235,6 +237,13 @@ temperature dependent.
   and no interaction coefficients. The solver passes a reaction among bound states the
   bound states alone, and a reaction across the phases the liquid and the bound states
   separately, each with its own residual and Jacobian rows.
+- The solver does not tell a reaction which group it sits in, and ignores what its residual
+  returns. Each group calls the model in its own way, though: a liquid group calls the flux
+  methods with the components, a solid group calls them with the bound states, and a
+  cross-phase group calls the combined methods. The model checks each call against its
+  stoichiometries and throws on a mismatch. Since the simulator evaluates the residual
+  before it integrates, a misplaced reaction stops the run at the start. The check cannot
+  tell the two flux calls apart when there are as many bound states as components.
 - A parameter sensitivity names a row of `THERMO_STOICHIOMETRY_SOLID` by component and bound
   state. The model maps those to rows itself, since the solver's helper for it miscounts
   when a component has no bound states or more than one.

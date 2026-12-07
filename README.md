@@ -275,8 +275,10 @@ particle["cross_phase_reaction_000"] = rx.to_simulator_reaction(
 Here the model holds the bound species per liquid volume, so that its own batch keeps its
 balances, and the export converts them to the solid volume of the solver. With every
 species bound, the result is a reaction among the bound states, for a `solid_reaction_000`
-group. Bound species carry no charge and have ideal activities, and their reactions are
-kinetic, since the solver imposes rapid equilibrium in the liquid only.
+group. Written into a group that does not fit it, a result stops the simulation with an
+error that names the group it belongs in. Bound species carry no charge and have ideal
+activities, and their reactions are kinetic, since the solver imposes rapid equilibrium in
+the liquid only.
 
 The transport solver has no energy balance, so temperature is a configuration value there
 rather than a state variable. All temperature dependence is therefore resolved on this side
@@ -417,7 +419,7 @@ reactions are added.
 
 ## Validation
 
-491 tests, including the reference cases:
+500 tests, including the reference cases:
 
 - `K = 4` with 1000 mol/m³ of A gives exactly 200/800
 - Davies `gamma(H+)` at `I = 150 mM`, 25 °C is 0.7600
