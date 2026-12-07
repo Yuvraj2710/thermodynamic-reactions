@@ -90,8 +90,7 @@ def _evaluations_per_point(model, pH, c0):
 
 def test_an_activity_model_adds_no_loop_of_solves_to_a_sweep():
     # The proton activity is held inside the solve, so γ(H+) settles along with
-    # the composition. Settling it in a loop of whole solves instead cost about
-    # eight times as many evaluations per pH under Davies as in ideal solution.
+    # the composition rather than in a loop of whole solves around it.
     pH = np.linspace(5.0, 9.0, 9)
     c0 = {name: 25.0 for name in PHOSPHATE}
     ideal = _evaluations_per_point(phosphate_model(), pH, c0)

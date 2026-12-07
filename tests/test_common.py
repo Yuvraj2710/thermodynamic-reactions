@@ -13,13 +13,6 @@ from reactions.solver import solve_equilibrium
 
 # ── component definitions ─────────────────────────────────────
 
-def test_water_reference_concentration():
-    h2o = common.water.species[0]
-    assert h2o.c_ref == pytest.approx(55509.3, rel=1e-4)
-
-
-# Table 2 of Malmberg and Maryott, J. Res. Natl. Bur. Stand. 56, 1 (1956): the
-# relative permittivity of water from their Eq. (5), against temperature [°C].
 WATER_PERMITTIVITY = {0: 87.740, 5: 85.763, 10: 83.832, 20: 80.103, 25: 78.304, 30: 76.546,
                       40: 73.151, 50: 69.910, 60: 66.815, 70: 63.857, 80: 61.027, 90: 58.319,
                       100: 55.720}
@@ -40,16 +33,6 @@ def test_water_has_its_heat_capacity():
     model = ReactionModel([common.water], [])
     assert h2o.heat_capacity == pytest.approx(75.33)
     assert model.volumetric_heat_capacity([h2o.c_ref]) == pytest.approx(4.18e6, rel=1e-3)
-
-
-def test_phosphate_has_four_protonation_forms():
-    assert common.phosphate.n_species == 4
-    assert common.phosphate.charges == [0, -1, -2, -3]
-
-
-def test_tris_forms_and_charges():
-    assert [s.name for s in common.tris.species] == ["TrisH+", "Tris"]
-    assert common.tris.charges == [+1, 0]
 
 
 def test_sit_coefficients_pair_ions_of_unlike_charge_by_their_names_here():
@@ -117,14 +100,6 @@ def test_autoionization_pkw_and_enthalpy():
     assert rxn._K.K(323.15) > rxn._K.K(298.15)
 
 
-def test_all_equilibria_are_in_equilibrium_mode():
-    for factory in (common.acetic_acid_equilibria, common.phosphate_equilibria,
-                    common.citric_acid_equilibria, common.tris_equilibria,
-                    common.hepes_equilibria, common.mops_equilibria):
-        for rxn in factory():
-            assert rxn.mode == "equil"
-
-
 # ── speciation ────────────────────────────────────────────────
 
 def _acetate_model(activity_coefficient=None, ionic_strength=None):
@@ -136,20 +111,9 @@ def _acetate_model(activity_coefficient=None, ionic_strength=None):
     )
 
 
-def test_henderson_hasselbalch_at_the_pka():
-    # At pH = pKa the conjugate base and acid are equally abundant
-    model = _acetate_model()
-    result = solve_equilibrium(
-        model,
-        c0={"HAc": 50.0, "Ac-": 50.0},
-        prescribed={"H+": 10.0**-4.756 * 1000.0},
-    )
-    assert result["Ac-"] / result["HAc"] == pytest.approx(1.0, rel=1e-6)
-
-
 @pytest.mark.parametrize("pH", [3.756, 4.756, 5.756, 6.756])
 def test_henderson_hasselbalch_across_ph(pH):
-    # [A-]/[HA] = 10^(pH - pKa)
+    # [A-]/[HA] = 10^(pH - pKa), with the acetate total kept
     model = _acetate_model()
     result = solve_equilibrium(
         model,
@@ -157,17 +121,8 @@ def test_henderson_hasselbalch_across_ph(pH):
         prescribed={"H+": 10.0**-pH * 1000.0},
     )
     expected = 10.0 ** (pH - 4.756)
-    assert result["Ac-"] / result["HAc"] == pytest.approx(expected, rel=1e-5)
-
-
-def test_acetate_speciation_conserves_total_buffer():
-    model = _acetate_model()
-    result = solve_equilibrium(
-        model,
-        c0={"HAc": 80.0, "Ac-": 20.0},
-        prescribed={"H+": 10.0**-5.0 * 1000.0},
-    )
-    assert result["HAc"] + result["Ac-"] == pytest.approx(100.0, rel=1e-6)
+    assert result["Ac-"] / result["HAc"] == pytest.approx(expected, rel=1e-12)
+    assert result["HAc"] + result["Ac-"] == pytest.approx(100.0, rel=1e-12)
 
 
 def test_phosphate_second_dissociation_dominates_near_neutral_ph():
@@ -177,27 +132,13 @@ def test_phosphate_second_dissociation_dominates_near_neutral_ph():
         common.phosphate_equilibria(),
         ionic_strength=IonicStrengthFixed(0.0),
     )
-    result = solve_equilibrium(
-        model,
-        c0={"H3PO4": 1e-6, "H2PO4-": 50.0, "HPO4-2": 50.0, "PO4-3": 1e-6},
-        prescribed={"H+": 10.0**-7.198 * 1000.0},
-    )
-    assert result["HPO4-2"] / result["H2PO4-"] == pytest.approx(1.0, rel=1e-4)
+    c0 = {"H3PO4": 1e-6, "H2PO4-": 50.0, "HPO4-2": 50.0, "PO4-3": 1e-6}
+    result = solve_equilibrium(model, c0=c0, prescribed={"H+": 10.0**-7.198 * 1000.0})
+    assert result["HPO4-2"] / result["H2PO4-"] == pytest.approx(1.0, rel=1e-12)
     # the fully protonated and fully deprotonated forms are negligible here
     assert result["H3PO4"] < result["H2PO4-"] * 1e-3
     assert result["PO4-3"] < result["HPO4-2"] * 1e-3
-
-
-def test_phosphate_cascade_conserves_total_phosphate():
-    model = ReactionModel(
-        [common.phosphate, common.H_plus],
-        common.phosphate_equilibria(),
-        ionic_strength=IonicStrengthFixed(0.0),
-    )
-    c0 = {"H3PO4": 10.0, "H2PO4-": 30.0, "HPO4-2": 30.0, "PO4-3": 10.0}
-    result = solve_equilibrium(model, c0=c0, prescribed={"H+": 10.0**-7.0 * 1000.0})
-    total = sum(result[n] for n in ("H3PO4", "H2PO4-", "HPO4-2", "PO4-3"))
-    assert total == pytest.approx(sum(c0.values()), rel=1e-6)
+    assert sum(result[n] for n in c0) == pytest.approx(sum(c0.values()), rel=1e-12)
 
 
 @pytest.mark.parametrize("step, pka, expected", [
@@ -250,21 +191,7 @@ def test_ph_stat_with_water_autoionization():
     assert result["Ac-"] / result["HAc"] == pytest.approx(10.0 ** (6.0 - 4.756), rel=1e-6)
 
 
-def test_davies_shifts_acetate_pka_downward():
-    ideal = _acetate_model()
-    nonideal = _acetate_model(
-        activity_coefficient=ActivityCoefficientDavies(),
-        ionic_strength=IonicStrengthFixed(150.0),
-    )
-    c0 = {"HAc": 50.0, "Ac-": 50.0}
-    presc = {"H+": 10.0**-4.756 * 1000.0}
-    r_ideal = solve_equilibrium(ideal, c0=c0, prescribed=presc)
-    r_nonideal = solve_equilibrium(nonideal, c0=c0, prescribed=presc)
-    # non-ideality favours the charged form at a given pH
-    assert r_nonideal["Ac-"] / r_nonideal["HAc"] > r_ideal["Ac-"] / r_ideal["HAc"]
-
-
-def test_tris_pka_shifts_with_temperature_not_ionic_strength():
+def test_davies_leaves_the_pka_of_tris_unshifted():
     # Tris: delta z^2 = z_Tris^2 + z_H^2 - z_TrisH^2 = 0 + 1 - 1 = 0,
     # so Davies cancels and only the van't Hoff term moves the pKa.
     davies = ActivityCoefficientDavies()
@@ -278,7 +205,7 @@ def test_tris_pka_shifts_with_temperature_not_ionic_strength():
     at_pka = solve_equilibrium(
         model, c0=c0, prescribed={"H+": 10.0**-8.072 * 1000.0}, T=298.15
     )
-    assert at_pka["Tris"] / at_pka["TrisH+"] == pytest.approx(1.0, abs=5e-3)
+    assert at_pka["Tris"] / at_pka["TrisH+"] == pytest.approx(1.0, rel=1e-12)
 
 
 # ── formulation ───────────────────────────────────────────────

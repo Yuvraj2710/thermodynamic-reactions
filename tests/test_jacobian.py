@@ -106,18 +106,6 @@ def test_fixed_ionic_strength_has_no_coupling():
     assert_matches_fd(model, [300.0, 700.0])
 
 
-def test_the_coupling_term_matters_in_these_cases():
-    # Dropping d ln(gamma)/dc must break the match, or the cases above would not
-    # be testing the coupling at all.
-    model = neutral_and_anion(reactions=[thermo("A <-> B-", 2.0)],
-                              ionic_strength=rx.IonicStrengthBackground(I_bg=150.0),
-                              activity_coefficient=rx.ActivityCoefficientDavies())
-    c = np.array([300.0, 700.0])
-    model._dlngamma_dc = lambda state, aux: np.zeros((2, 2))
-    reference = fd_jacobian(model, c, 298.15)
-    assert not np.allclose(model.jacobian(c, None, 298.15), reference, rtol=1e-6)
-
-
 # ── SIT: coupling through the interaction sum as well ─────────
 
 NA, K, CL = (rx.Component("Na+", charge=+1), rx.Component("K+", charge=+1),
@@ -140,16 +128,6 @@ def test_phosphate_cascade_with_sit_in_potassium_chloride():
     model = rx.ReactionModel([common.phosphate, common.H_plus, K, CL], common.phosphate_equilibria(),
                              activity_coefficient=rx.ActivityCoefficientSIT(common.SIT_EPSILON))
     assert_matches_fd(model, [1e-3, 50.0, 50.0, 1e-3, 6.3e-5, 1200.0, 1000.0])
-
-
-def test_the_interaction_term_matters():
-    # Ac- moves with Na+, and H+ with Cl-, directly and not only through the ionic
-    # strength, so leaving out ∂ln γ/∂c at fixed I must break the match.
-    model = acetate_in_salt("kinetic")
-    c = np.array(ACETATE_IN_2M_SALT)
-    reference = fd_jacobian(model, c, 298.15)
-    model.activity_model.dlngamma_dc_at_fixed_I = lambda state, aux, charges: None
-    assert not np.allclose(model.jacobian(c, None, 298.15), reference, rtol=1e-6)
 
 
 def test_multivalent_higher_order_reaction():

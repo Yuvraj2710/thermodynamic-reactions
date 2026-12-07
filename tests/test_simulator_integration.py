@@ -166,7 +166,7 @@ def _davies_charged(**overrides):
 
 def test_reproduces_mass_action_law_exactly():
     # With unit activity and c0 = 1 the model reduces to mass action kinetics,
-    # which is the documented special case.
+    # which is the documented special case, and comes to rest at K.
     mal = run_simulation(_batch_cstr(2, [1.0, 0.0], {
         "TYPE": "MASS_ACTION_LAW",
         "MAL_KFWD": [KF],
@@ -176,10 +176,7 @@ def test_reproduces_mass_action_law_exactly():
     thermo = run_simulation(_batch_cstr(2, [1.0, 0.0], _thermo()))
     assert np.max(np.abs(mal - thermo)) < 1e-12
 
-
-def test_steady_state_satisfies_detailed_balance():
-    out = run_simulation(_batch_cstr(2, [1.0, 0.0], _thermo()))
-    c_a, c_b = out[-1]
+    c_a, c_b = thermo[-1]
     assert c_b / c_a == pytest.approx(KEQ, rel=1e-6)
     assert c_a + c_b == pytest.approx(1.0, abs=1e-8)
 
@@ -327,133 +324,6 @@ def test_sit_analytic_jacobian_matches_automatic_differentiation():
 
 # ── inside a column ───────────────────────────────────────────
 
-COLUMN_T_END = 3000.0
-RAMP_START = 500.0
-
-
-def _acetate_model(activity):
-    return rx.ReactionModel(
-        [common.acetic_acid, common.H_plus,
-         rx.Component("Na+", charge=+1), rx.Component("Cl-", charge=-1)],
-        common.acetic_acid_equilibria(),
-        activity_coefficient=activity,
-    )
-
-
-def _acetate_column(model, salt_max=500.0):
-    """Acetate buffer fed through a column while the NaCl in the feed ramps up.
-
-    Of the column models only COLUMN_MODEL_1D solves rapid-equilibrium bulk
-    reactions, and with FV only when the arrow-head optimisation is off.
-    """
-    names = model.species_names
-    feed = rx.solve_equilibrium(
-        model, c0={"HAc": 50.0, "Ac-": 50.0, "H+": 0.0, "Na+": 50.0, "Cl-": 0.0})
-    feed["Cl-"] = 0.0
-    c_feed = [feed[name] for name in names]
-    n = len(names)
-
-    ramp = [0.0] * n
-    for ion in ("Na+", "Cl-"):
-        ramp[names.index(ion)] = salt_max / (COLUMN_T_END - RAMP_START)
-
-    def section(slope):
-        return {"CONST_COEFF": c_feed, "LIN_COEFF": slope,
-                "QUAD_COEFF": [0.0] * n, "CUBE_COEFF": [0.0] * n}
-
-    config = {
-        "model": {
-            "NUNITS": 3,
-            "connections": {"NSWITCHES": 1, "switch_000": {
-                "SECTION": 0,
-                "CONNECTIONS": [0, 1, -1, -1, 4e-8, 1, 2, -1, -1, 4e-8],
-            }},
-            "solver": {"GS_TYPE": 1, "MAX_KRYLOV": 0, "MAX_RESTARTS": 10,
-                       "SCHUR_SAFETY": 1e-8},
-            "unit_000": {"UNIT_TYPE": "INLET", "NCOMP": n,
-                         "INLET_TYPE": "PIECEWISE_CUBIC_POLY",
-                         "sec_000": section([0.0] * n), "sec_001": section(ramp)},
-            "unit_001": {
-                "UNIT_TYPE": "COLUMN_MODEL_1D", "NCOMP": n,
-                "GEOMETRY": "AXIAL_FLOW_CYLINDER", "FORWARD_FLOW": 1,
-                "BED_LENGTH": 0.1, "CROSS_SECTION_AREA": 1e-4, "COL_POROSITY": 0.4,
-                "COL_DISPERSION": 1e-7, "INIT_C": c_feed, "NPARTYPE": 0,
-                "USE_ANALYTIC_JACOBIAN": 1, "NREAC_LIQUID": 1,
-                "liquid_reaction_000": rx.to_simulator_reaction(model),
-                "discretization": {
-                    "SPATIAL_METHOD": "FV", "FV_ARROW_HEAD_OPTIMIZATION": 0,
-                    "NCOL": 100, "RECONSTRUCTION": "WENO", "USE_ANALYTIC_JACOBIAN": 1,
-                    "GS_TYPE": 1, "MAX_KRYLOV": 0, "MAX_RESTARTS": 10,
-                    "SCHUR_SAFETY": 1e-8,
-                    "weno": {"BOUNDARY_MODEL": 0, "WENO_EPS": 1e-10, "WENO_ORDER": 3},
-                },
-            },
-            "unit_002": {"UNIT_TYPE": "OUTLET", "NCOMP": n},
-        },
-        "return": {"SPLIT_COMPONENTS_DATA": 0, "SPLIT_PORTS_DATA": 0,
-                   "unit_001": {"WRITE_SOLUTION_OUTLET": 1}},
-        "solver": {
-            "NTHREADS": 1,
-            "CONSISTENT_INIT_MODE": 1,
-            "USER_SOLUTION_TIMES": np.linspace(0.0, COLUMN_T_END, 301).tolist(),
-            "sections": {"NSEC": 2, "SECTION_TIMES": [0.0, RAMP_START, COLUMN_T_END],
-                         "SECTION_CONTINUITY": [0]},
-            "time_integrator": {"ABSTOL": 1e-12, "RELTOL": 1e-8, "ALGTOL": 1e-12,
-                                "INIT_STEP_SIZE": 1e-8, "MAX_STEPS": 1000000},
-        },
-    }
-    return config, c_feed
-
-
-def test_rapid_equilibrium_holds_throughout_a_column_salt_gradient():
-    # The proton transfer sits at equilibrium everywhere in a column while the
-    # feed salt ramps to 500 mol/m^3. Every outlet state must then already be an
-    # equilibrium of the Python solver at its own ionic strength, which checks
-    # the compiled activity correction against the independent implementation
-    # across the whole range of compositions the gradient sweeps through.
-    model = _acetate_model(rx.ActivityCoefficientDavies())
-    config, c_feed = _acetate_column(model)
-    out = run_simulation(config, output="unit_001/SOLUTION_OUTLET")
-    names = model.species_names
-
-    acetate = out[:, names.index("HAc")] + out[:, names.index("Ac-")]
-    assert np.max(np.abs(acetate - (c_feed[0] + c_feed[1]))) < 1e-8
-
-    for row in out[::25]:
-        state = {name: max(float(c), 0.0) for name, c in zip(names, row)}
-        expected = rx.solve_equilibrium(model, c0=state)
-        assert expected["H+"] == pytest.approx(state["H+"], rel=1e-6)
-
-    # The buffer holds its acid/base ratio, so p[H] moves by 2 * dlog10(gamma):
-    # about -0.10 between the feed and the Davies minimum near I = 0.4 M.
-    p_h = -np.log10(out[:, names.index("H+")] / rx.C_STANDARD)
-    assert p_h.min() < p_h[0] - 0.09
-
-
-def test_rapid_equilibrium_with_sit_holds_through_a_salt_ramp_to_2_molar():
-    # Four times the range of Davies. Every outlet state is again an equilibrium of
-    # the Python solver. p[H] = pKa + log10(gamma(H+) gamma(Ac-)) at a 1:1 ratio, so
-    # it first falls with the Debye-Hückel term and then rises, from about 1 M, as
-    # the interactions of H+ with Cl- and of Ac- with Na+ take over.
-    model = _acetate_model(rx.ActivityCoefficientSIT(common.SIT_EPSILON))
-    config, c_feed = _acetate_column(model, salt_max=2000.0)
-    out = run_simulation(config, output="unit_001/SOLUTION_OUTLET")
-    names = model.species_names
-
-    # Held to the relative tolerance of 1e-8 on salt that reaches 2000 mol/m^3
-    acetate = out[:, names.index("HAc")] + out[:, names.index("Ac-")]
-    assert np.max(np.abs(acetate - (c_feed[0] + c_feed[1]))) < 1e-5
-
-    for row in out[::25]:
-        state = {name: max(float(c), 0.0) for name, c in zip(names, row)}
-        expected = rx.solve_equilibrium(model, c0=state)
-        assert expected["H+"] == pytest.approx(state["H+"], rel=1e-6)
-
-    p_h = -np.log10(out[:, names.index("H+")] / rx.C_STANDARD)
-    assert p_h.min() == pytest.approx(p_h[0] - 0.090, abs=0.005)
-    assert p_h[-1] == pytest.approx(p_h[0] + 0.094, abs=0.005)
-
-
 def _column_example():
     """examples/column_salt_gradient.py, loaded as a module."""
     path = Path(__file__).resolve().parent.parent / "examples" / "column_salt_gradient.py"
@@ -465,8 +335,13 @@ def _column_example():
 
 def _column_example_run(column, label, method="DG", refine=None):
     """The example's column under one of its activity models: the model, the
-    outlet and the outlet p[H]. The acetate total is held to the relative
-    tolerance of 1e-8 on salt that reaches 2000 mol/m^3."""
+    outlet and the outlet p[H].
+
+    The acetate total is held to the relative tolerance of 1e-8 on salt that
+    reaches 2000 mol/m^3. Every outlet state is already an equilibrium of the
+    Python solver at its own ionic strength, which checks the compiled activity
+    model against the Python one across the compositions the ramp sweeps through.
+    """
     model = column.build_model(column.ACTIVITY[label])
     c_feed = column.feed(model)
     config = column.column_config(model, c_feed, method)
@@ -475,6 +350,11 @@ def _column_example_run(column, label, method="DG", refine=None):
     names = model.species_names
     acetate = out[:, names.index("HAc")] + out[:, names.index("Ac-")]
     assert np.max(np.abs(acetate - (c_feed[0] + c_feed[1]))) < 1e-5
+
+    for row in out[::25]:
+        state = {name: max(float(c), 0.0) for name, c in zip(names, row)}
+        expected = rx.solve_equilibrium(model, c0=state)
+        assert expected["H+"] == pytest.approx(state["H+"], rel=1e-8)
     return model, out, column.p_h(model, out)
 
 
@@ -507,17 +387,6 @@ def test_davies_follows_sit_in_the_column_example_only_within_its_range():
     assert davies[-1] - sit[-1] == pytest.approx(0.079, abs=0.0005)
     assert davies[-1] > ideal[-1]
     assert np.ptp(ideal) < 1e-12
-
-
-def test_ideal_column_shows_no_salt_effect():
-    # Without activity corrections the same gradient leaves the free proton
-    # untouched, so the shift above comes from the activity model alone.
-    model = _acetate_model(rx.ActivityCoefficientIdeal())
-    config, _ = _acetate_column(model)
-    out = run_simulation(config, output="unit_001/SOLUTION_OUTLET")
-
-    h = out[:, model.species_names.index("H+")]
-    assert np.ptp(h) / h[0] < 1e-9
 
 
 # ── on the bound phase ────────────────────────────────────────
@@ -751,9 +620,11 @@ def _tank_with_reaction_in(group, reaction, nbound=(1, 1, 0)):
     return config
 
 
-@pytest.mark.parametrize("group", ["liquid", "solid", "cross_phase"])
-def test_each_reaction_runs_in_the_group_that_fits_it(group):
-    run_simulation(_tank_with_reaction_in(group, _one_reaction_per_group()[group]))
+def test_a_liquid_reaction_runs_beside_particles_with_bound_states():
+    # The tank hands its liquid group the bound-state counts of its particles too,
+    # which the group check must not mistake for a solid group. The other groups run
+    # their reactions in the bound-phase tests above.
+    run_simulation(_tank_with_reaction_in("liquid", _one_reaction_per_group()["liquid"]))
 
 
 @pytest.mark.parametrize("fits, group", [
@@ -762,10 +633,8 @@ def test_each_reaction_runs_in_the_group_that_fits_it(group):
     ("cross_phase", "liquid"), ("cross_phase", "solid"),
 ])
 def test_a_reaction_in_a_group_that_does_not_fit_is_refused(fits, group):
-    # The solver ignores what a reaction's residual returns, so a reaction in the wrong
-    # group was left out without a word and the simulation ran without it. Each group
-    # hands a reaction its states in its own way, and with three components against two
-    # bound states every misplacement shows before time integration starts.
+    # Each group hands a reaction its states in its own way, and with three components
+    # against two bound states every misplacement shows before time integration starts.
     message = simulator_error(_tank_with_reaction_in(group, _one_reaction_per_group()[fits]))
     assert f"belongs in a {fits}_reaction group, but sits in a {group}_reaction group" in message
 

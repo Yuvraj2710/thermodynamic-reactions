@@ -1079,7 +1079,6 @@ class ReactionModel:
         reports = []
         for col in range(ns.shape[1]):
             coeffs = ns[:, col]
-            # normalize so largest coefficient is 1
             max_abs = np.max(np.abs(coeffs))
             if max_abs > 0:
                 coeffs = coeffs / max_abs

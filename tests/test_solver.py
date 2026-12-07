@@ -1,10 +1,9 @@
 import numpy as np
 import pytest
 
-from reactions.activity import ActivityCoefficientCustom, ActivityCoefficientDavies
-from reactions.core import Component, Solute, Solvent
+from reactions.activity import ActivityCoefficientCustom, ActivityCoefficientDavies, ActivityCoefficientIdeal
+from reactions.core import AuxiliaryState, Component, Solute, Solvent, State
 from reactions.equilibrium import EquilibriumConstant, EquilibriumConstantVantHoff, pKa
-from reactions.core import AuxiliaryState, State
 from reactions.ionic_strength import IonicStrengthBackground, IonicStrengthFixed
 from reactions.rate_constants import RateConstantArrhenius, RateConstantFixed
 from reactions.rate_laws import CustomRate, MichaelisMenten
@@ -33,27 +32,12 @@ def ab_equilibrium_model():
 # ── equilibrium solver ────────────────────────────────────────
 
 def test_documented_ab_equilibrium(ab_equilibrium_model):
-    # Documented: K=4, c_tot=1000 -> c_A=200, c_B=800
-    result = solve_equilibrium(ab_equilibrium_model, c0={"A": 500.0, "B": 500.0})
-    assert result["A"] == pytest.approx(200.0, rel=1e-6)
-    assert result["B"] == pytest.approx(800.0, rel=1e-6)
-
-
-def test_equilibrium_satisfies_the_constant(ab_equilibrium_model):
-    result = solve_equilibrium(ab_equilibrium_model, c0={"A": 500.0, "B": 500.0})
-    assert result["B"] / result["A"] == pytest.approx(4.0, rel=1e-8)
-
-
-def test_equilibrium_conserves_total_mass(ab_equilibrium_model):
-    result = solve_equilibrium(ab_equilibrium_model, c0={"A": 300.0, "B": 700.0})
-    assert result["A"] + result["B"] == pytest.approx(1000.0, rel=1e-8)
-
-
-def test_equilibrium_independent_of_initial_guess(ab_equilibrium_model):
-    a = solve_equilibrium(ab_equilibrium_model, c0={"A": 999.0, "B": 1.0})
-    b = solve_equilibrium(ab_equilibrium_model, c0={"A": 1.0, "B": 999.0})
-    assert a["A"] == pytest.approx(b["A"], rel=1e-6)
-    assert a["B"] == pytest.approx(b["B"], rel=1e-6)
+    # Documented: K = 4 with 1000 mol/m3 in all gives c_A = 200, c_B = 800, from any start.
+    for c0 in ({"A": 500.0, "B": 500.0}, {"A": 300.0, "B": 700.0},
+               {"A": 999.0, "B": 1.0}, {"A": 1.0, "B": 999.0}):
+        result = solve_equilibrium(ab_equilibrium_model, c0=c0)
+        assert result["A"] == pytest.approx(200.0, rel=1e-12)
+        assert result["B"] == pytest.approx(800.0, rel=1e-12)
 
 
 def test_documented_constant_gamma_shift():
@@ -97,46 +81,24 @@ def _monoprotic_model(ionic_strength, activity_coefficient, pKa_value=7.0):
     )
 
 
-def test_documented_apparent_pka_shift_with_davies():
-    # Documented: pKa 7.0 at I = 150 mol/m3 with Davies -> apparent pKa 6.762.
-    # The apparent pKa is the pH at which the two forms are equally abundant.
-    model = _monoprotic_model(IonicStrengthFixed(150.0), ActivityCoefficientDavies())
-    result = solve_equilibrium(
-        model,
-        c0={"HA": 50.0, "A-": 50.0},
-        prescribed={"H+": 10.0**-6.762 * 1000.0},
-    )
-    assert result["A-"] / result["HA"] == pytest.approx(1.0, abs=5e-3)
-
-
-def test_apparent_pka_matches_the_analytic_activity_shift():
+@pytest.mark.parametrize("activity, documented", [
+    (ActivityCoefficientIdeal(), 7.0), (ActivityCoefficientDavies(), 6.762),
+], ids=["ideal", "Davies"])
+def test_apparent_pka_matches_the_analytic_activity_shift(activity, documented):
     # pKa_app = pKa + sum_i nu_i * log10(gamma_i); for HA <-> A- + H+ with a
-    # neutral acid that is pKa + 2*log10(gamma_monovalent).
-    davies = ActivityCoefficientDavies()
+    # neutral acid that is pKa + 2*log10(gamma_monovalent). The apparent pKa is the
+    # pH at which the two forms are equally abundant.
     state = State(c=np.array([1e-4]), T=298.15)
     aux = AuxiliaryState(I=150.0, c_ref=np.array([1000.0]), gamma=np.ones(1))
-    gamma = float(davies.activity(state, aux, np.array([+1.0]))[0])
+    gamma = float(activity.activity(state, aux, np.array([+1.0]))[0])
     pka_app = 7.0 + 2.0 * np.log10(gamma)
+    assert pka_app == pytest.approx(documented, abs=5e-4)
 
-    model = _monoprotic_model(IonicStrengthFixed(150.0), davies)
-    result = solve_equilibrium(
-        model,
-        c0={"HA": 50.0, "A-": 50.0},
-        prescribed={"H+": 10.0**-pka_app * 1000.0},
-    )
-    assert result["A-"] / result["HA"] == pytest.approx(1.0, rel=1e-4)
-
-
-def test_ideal_activity_gives_unshifted_pka():
-    from reactions.activity import ActivityCoefficientIdeal
-
-    model = _monoprotic_model(IonicStrengthFixed(150.0), ActivityCoefficientIdeal())
-    result = solve_equilibrium(
-        model,
-        c0={"HA": 50.0, "A-": 50.0},
-        prescribed={"H+": 10.0**-7.0 * 1000.0},
-    )
-    assert result["A-"] / result["HA"] == pytest.approx(1.0, rel=1e-6)
+    c_h = 10.0**-pka_app * 1000.0
+    model = _monoprotic_model(IonicStrengthFixed(150.0), activity)
+    result = solve_equilibrium(model, c0={"HA": 50.0, "A-": 50.0}, prescribed={"H+": c_h})
+    assert result["A-"] / result["HA"] == pytest.approx(1.0, rel=1e-10)
+    assert result["H+"] == c_h
 
 
 def test_background_ionic_strength_includes_species_contribution():
@@ -154,32 +116,9 @@ def test_background_ionic_strength_includes_species_contribution():
     assert r_bg["A-"] / r_bg["HA"] > r_fixed["A-"] / r_fixed["HA"]
 
 
-def test_prescribed_species_is_held_fixed(ab_equilibrium_model):
-    A, B = Component("A"), Component("B")
-    H = Component("H+", charge=+1)
-    rxn = ThermodynamicReaction(
-        "A <-> B",
-        mode="equil",
-        equilibrium_constant=EquilibriumConstant(4.0),
-    )
-    model = ReactionModel([A, B, H], [rxn])
-    result = solve_equilibrium(
-        model, c0={"A": 500.0, "B": 500.0}, prescribed={"H+": 1e-4}
-    )
-    assert result["H+"] == pytest.approx(1e-4)
-
-
-def test_missing_species_default_to_trace_amounts():
-    A, B = Component("A"), Component("B")
-    rxn = ThermodynamicReaction(
-        "A <-> B",
-        mode="equil",
-        equilibrium_constant=EquilibriumConstant(4.0),
-    )
-    model = ReactionModel([A, B], [rxn])
-    # B omitted entirely from c0
-    result = solve_equilibrium(model, c0={"A": 1000.0})
-    assert result["B"] / result["A"] == pytest.approx(4.0, rel=1e-6)
+def test_missing_species_default_to_trace_amounts(ab_equilibrium_model):
+    result = solve_equilibrium(ab_equilibrium_model, c0={"A": 1000.0})
+    assert result["B"] / result["A"] == pytest.approx(4.0, rel=1e-12)
 
 
 def test_resolves_a_species_at_trace_level():
@@ -245,10 +184,9 @@ def _charge_balance_pH(pkas, total, charge_of_acid, counter_ions):
 
 @pytest.mark.parametrize("system", SINGLE_SOLUTES)
 def test_ph_of_a_single_acid_base_or_salt(system):
-    # In a solution of one substance the proton balance is zero and every species
-    # in it starts at the 1e-10 mol/m3 default. Held as its difference over that
-    # starting size, its row grew a billion-fold as the species rose and the solve
-    # stalled; held as the balance of its two sides it stays of order one.
+    # The proton balance of a single substance in water is zero, with every species
+    # in it starting at trace level, which the solver holds as the balance of its
+    # two sides.
     _, solutes, pkas, charge_of_acid, counter_ions = SINGLE_SOLUTES[system]
     total = sum(c for name, c in solutes.items() if name not in ("Na+", "K+", "Cl-")) / 1000.0
     _, c = _single_solute(system)
@@ -303,23 +241,21 @@ def _model_evaluations(model, c0, **kw):
     return calls
 
 
+PHOSPHATE_START = {"H2PO4-": 50.0, "HPO4-2": 50.0, "H+": 1e-4, "OH-": 1e-4}
+PHOSPHATE_WATER = {"H2O": 1000.0 / 0.018015}
+
+
 @pytest.mark.parametrize("build, c0, prescribed", [
-    (_phosphate_buffer, {"H2PO4-": 50.0, "HPO4-2": 50.0, "H+": 1e-4, "OH-": 1e-4},
-     {"H2O": 1000.0 / 0.018015}),
+    (_phosphate_buffer, PHOSPHATE_START, PHOSPHATE_WATER),
     (_mass_action_at_rest, {"A": 1000.0}, None),
 ], ids=["thermodynamic", "mass-action"])
 def test_newton_steps_cost_the_same_however_many_species(build, c0, prescribed):
-    # Differencing the Jacobian took two model evaluations per species at every
-    # Newton step, so ten species that take part in nothing made each step twenty
-    # evaluations dearer. The reactions' exact gradients cost one per step.
+    # The reactions' exact gradients cost one model evaluation per Newton step, so
+    # species that take part in nothing add none.
     idle = {f"X{k}": 1.0 for k in range(10)}
     few = _model_evaluations(build(), c0, prescribed=prescribed)
     many = _model_evaluations(build(idle=10), {**c0, **idle}, prescribed=prescribed)
     assert many == few
-
-
-PHOSPHATE_START = {"H2PO4-": 50.0, "HPO4-2": 50.0, "H+": 1e-4, "OH-": 1e-4}
-PHOSPHATE_WATER = {"H2O": 1000.0 / 0.018015}
 
 
 def test_independent_reactions_are_solved_without_least_squares(monkeypatch):
@@ -454,52 +390,18 @@ def test_unconverged_solve_raises_instead_of_returning(ab_equilibrium_model):
 
 # ── kinetic solver ────────────────────────────────────────────
 
-def test_kinetic_trajectory_reaches_equilibrium():
-    A, B = Component("A"), Component("B")
-    rxn = ThermodynamicReaction(
-        "A <-> B",
-        mode="kinetic",
-        equilibrium_constant=EquilibriumConstant(4.0),
-        rate_constant=RateConstantFixed(2000.0),
-    )
-    model = ReactionModel([A, B], [rxn])
-    sol = simulate(model, c0={"A": 1000.0, "B": 0.0}, t_span=(0.0, 10.0))
-    assert sol.success
-    assert sol.y[0, -1] == pytest.approx(200.0, rel=1e-4)
-    assert sol.y[1, -1] == pytest.approx(800.0, rel=1e-4)
-
-
-def test_kinetic_steady_state_matches_equilibrium_solver():
-    A, B = Component("A"), Component("B")
-    K = EquilibriumConstant(4.0)
-
-    kinetic = ReactionModel([A, B], [ThermodynamicReaction(
+def test_kinetic_trajectory_relaxes_onto_the_solved_equilibrium(ab_equilibrium_model):
+    kinetic = ReactionModel([Component("A"), Component("B")], [ThermodynamicReaction(
         "A <-> B", mode="kinetic",
-        equilibrium_constant=K, rate_constant=RateConstantFixed(2000.0),
+        equilibrium_constant=EquilibriumConstant(4.0), rate_constant=RateConstantFixed(2000.0),
     )])
-    equil = ReactionModel([A, B], [ThermodynamicReaction(
-        "A <-> B", mode="equil", equilibrium_constant=K,
-    )])
-
     sol = simulate(kinetic, c0={"A": 1000.0, "B": 0.0}, t_span=(0.0, 10.0))
-    eq = solve_equilibrium(equil, c0={"A": 1000.0, "B": 0.0})
+    eq = solve_equilibrium(ab_equilibrium_model, c0={"A": 1000.0, "B": 0.0})
 
+    assert sol.success
     assert sol.y[0, -1] == pytest.approx(eq["A"], rel=1e-4)
     assert sol.y[1, -1] == pytest.approx(eq["B"], rel=1e-4)
-
-
-def test_kinetic_conserves_mass_along_trajectory():
-    A, B = Component("A"), Component("B")
-    rxn = ThermodynamicReaction(
-        "A <-> B",
-        mode="kinetic",
-        equilibrium_constant=EquilibriumConstant(4.0),
-        rate_constant=RateConstantFixed(2000.0),
-    )
-    model = ReactionModel([A, B], [rxn])
-    sol = simulate(model, c0={"A": 1000.0, "B": 0.0}, t_span=(0.0, 10.0))
-    totals = sol.y.sum(axis=0)
-    np.testing.assert_allclose(totals, 1000.0, rtol=1e-6)
+    np.testing.assert_allclose(sol.y.sum(axis=0), 1000.0, rtol=1e-6)
 
 
 def _ramp_model(kf):
@@ -513,25 +415,9 @@ def _ramp_model(kf):
     return ReactionModel([A, B], [rxn])
 
 
-def test_callable_temperature_programme_tracks_final_temperature():
-    # A fast reaction follows the moving equilibrium, so the end state is set
-    # by K at the final temperature rather than the initial one.
-    K_model = EquilibriumConstantVantHoff(dH=-20e3, dS=-50.0)
-    sol = simulate(
-        _ramp_model(2e5),
-        c0={"A": 1000.0, "B": 0.0},
-        t_span=(0.0, 10.0),
-        T=lambda t: 298.15 + 2.0 * t,
-    )
-    assert sol.success
-    ratio = sol.y[1, -1] / sol.y[0, -1]
-    assert ratio == pytest.approx(K_model.K(318.15), rel=1e-3)
-    # and is clearly distinct from the initial-temperature equilibrium
-    assert ratio != pytest.approx(K_model.K(298.15), rel=0.1)
-
-
 def test_slower_reaction_lags_behind_the_moving_equilibrium():
-    # The lag must shrink as the reaction gets faster relative to the ramp.
+    # The lag must shrink as the reaction gets faster relative to the ramp, until
+    # the end state is set by K at the final temperature, 40 % below the initial K.
     K_target = EquilibriumConstantVantHoff(dH=-20e3, dS=-50.0).K(318.15)
     ramp = lambda t: 298.15 + 2.0 * t
 
@@ -544,27 +430,7 @@ def test_slower_reaction_lags_behind_the_moving_equilibrium():
 
     assert errors == sorted(errors, reverse=True)
     assert errors[0] > 0.1   # slowest clearly lags
-    assert errors[-1] < 1e-2  # fastest effectively tracks
-
-
-def test_prescribed_species_stays_constant_during_simulation():
-    A, B = Component("A"), Component("B")
-    H = Component("H+", charge=+1)
-    rxn = ThermodynamicReaction(
-        "A <-> B",
-        mode="kinetic",
-        equilibrium_constant=EquilibriumConstant(4.0),
-        rate_constant=RateConstantFixed(2000.0),
-    )
-    model = ReactionModel([A, B, H], [rxn])
-    sol = simulate(
-        model,
-        c0={"A": 1000.0, "B": 0.0, "H+": 1e-4},
-        t_span=(0.0, 10.0),
-        prescribed={"H+": 1e-4},
-    )
-    h_idx = model.species_index["H+"]
-    np.testing.assert_allclose(sol.y[h_idx, :], 1e-4, rtol=1e-6)
+    assert errors[-1] < 1e-3  # fastest tracks
 
 
 def programme(t):

@@ -33,13 +33,11 @@ water = Component("water", species=[
 H_plus = Component("H+", charge=+1)
 OH_minus = Component("OH-", charge=-1)
 
-# Acetic acid
 acetic_acid = Component("acetic_acid", species=[
     Solute("HAc", charge=0),
     Solute("Ac-", charge=-1),
 ])
 
-# Phosphate (triprotic)
 phosphate = Component("phosphate", species=[
     Solute("H3PO4", charge=0),
     Solute("H2PO4-", charge=-1),
@@ -47,7 +45,6 @@ phosphate = Component("phosphate", species=[
     Solute("PO4-3", charge=-3),
 ])
 
-# Citric acid (triprotic)
 citric_acid = Component("citric_acid", species=[
     Solute("H3Cit", charge=0),
     Solute("H2Cit-", charge=-1),
@@ -55,19 +52,17 @@ citric_acid = Component("citric_acid", species=[
     Solute("Cit-3", charge=-3),
 ])
 
-# Tris (Tris(hydroxymethyl)aminomethane)
+# Tris(hydroxymethyl)aminomethane
 tris = Component("tris", species=[
     Solute("TrisH+", charge=+1),
     Solute("Tris", charge=0),
 ])
 
-# HEPES
 hepes = Component("hepes", species=[
     Solute("HEPESH", charge=0),
     Solute("HEPES-", charge=-1),
 ])
 
-# MOPS
 mops = Component("mops", species=[
     Solute("MOPSH", charge=0),
     Solute("MOPS-", charge=-1),
