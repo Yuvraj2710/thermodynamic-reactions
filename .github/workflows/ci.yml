@@ -35,6 +35,14 @@ jobs:
         run: python -m pip install -e ".[dev,plots]"
       - name: Run the tests
         run: python -m pytest -rs --cov --cov-report=xml
+      - name: Keep the coverage data for the project total
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-data-python-${{ matrix.python-version }}
+          path: .coverage
+          include-hidden-files: true
+          if-no-files-found: error
+          overwrite: true
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v7
         with:
@@ -68,6 +76,14 @@ jobs:
         run: python -c "from scikits.odes import dae"
       - name: Run the tests
         run: python -m pytest -rs --cov --cov-report=xml
+      - name: Keep the coverage data for the project total
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-data-macos-ida
+          path: .coverage
+          include-hidden-files: true
+          if-no-files-found: error
+          overwrite: true
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v7
         with:
@@ -75,6 +91,70 @@ jobs:
           files: coverage.xml
           disable_search: true
           name: macos-ida
+
+  coverage:
+    # Codecov's free plan posts only its patch status, so the project total is posted here.
+    name: Project coverage
+    needs: [tests, ida]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read       # to find the run of main to compare to and read its summary
+      statuses: write     # to post the coverage/project status
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Install coverage
+        run: python -m pip install coverage
+      - name: Download the coverage data of every test job
+        uses: actions/download-artifact@v8
+        with:
+          pattern: coverage-data-*
+          path: coverage-data
+      - name: Combine it
+        run: |
+          python -m coverage combine coverage-data/*/.coverage
+          python -m coverage json -o coverage.json
+      - name: Download the summary of main to compare to
+        if: env.BASE_SHA != ''
+        run: |
+          run=$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+                -f branch=main -f event=push -f status=success -f head_sha="$BASE_SHA" \
+                --jq '.workflow_runs[0].id // empty') || true
+          if [ -z "$run" ]; then
+            echo "Found no successful run of main at $BASE_SHA."
+          elif ! gh run download "$run" -R "$GITHUB_REPOSITORY" -n coverage-summary -D base; then
+            echo "Run $run of main kept no coverage summary."
+          fi
+      - name: Summarise
+        id: summary
+        run: >-
+          python .github/scripts/project_coverage.py coverage.json
+          --base base/coverage-summary.json --base-sha "$BASE_SHA"
+          --jobs "$(ls coverage-data/*/.coverage | wc -l)"
+      - name: Keep the summary for the runs that compare to it
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-summary
+          path: coverage-summary.json
+          if-no-files-found: error
+          overwrite: true
+      - name: Post the coverage/project status
+        # Informational, so it always passes. A pull request from a fork may not post it.
+        continue-on-error: true
+        env:
+          DESCRIPTION: ${{ steps.summary.outputs.description }}
+        run: >-
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA"
+          -f state=success -f context=coverage/project -f description="$DESCRIPTION"
+          -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
 
   lint:
     name: Lint (pyflakes)
