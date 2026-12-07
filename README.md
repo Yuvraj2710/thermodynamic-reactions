@@ -248,6 +248,15 @@ Water itself has its heat capacity and its permittivity from 0 to 100 °C (Malmb
 Maryott, J. Res. Natl. Bur. Stand. 56, 1 (1956)). So a buffer drifts with temperature the
 way a real one does; the comparison with the pH standards below shows how closely.
 
+There are no ion pairs such as NaHPO4- or KHPO4- in `reactions.common`. Sodium and
+potassium pair only weakly with the buffer anions. In dilute solution the Davies form
+already takes that in, and so do the NEA's SIT coefficients at higher salt, which were
+fitted without separate pairs. Adding them counts the pairing twice: with NIST's
+constants at zero ionic strength (SRD 46: log K 1.07 for NaHPO4- and 0.88 for KHPO4-),
+both phosphate standards below come out 0.08 to 0.09 too low with Davies, where without
+them they are 0.013 and 0.005 too high. A pair can still be added like any other
+reaction, such as `"Na+ + HPO4-2 <-> NaHPO4-"` with its species as a component.
+
 ## Running it inside a column simulation
 
 `to_simulator_reaction` resolves the temperature dependence and emits the configuration
