@@ -1,4 +1,4 @@
-"""pH sweeps, analytic speciation and buffer capacity."""
+"""pH sweeps, titrations, analytic speciation and buffer capacity."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import numpy as np
 
 from .core import Solvent
 from .reactions import ReactionModel
-from .solver import _equilibrate, _equilibrium_system
+from .solver import _equilibrate, _equilibrium_system, solve_equilibrium
 
 LN10 = np.log(10.0)
 
@@ -175,3 +175,80 @@ def buffer_capacity(
     capacity = {name: base_taken_up(indices) for name, indices in members.items()}
     capacity["water"] = base_taken_up(rest)
     return capacity
+
+
+def equilibrium_pH(
+    model: ReactionModel,
+    c0: dict[str, float],
+    T: Optional[float] = None,
+    prescribed: Optional[dict[str, float]] = None,
+    proton_species: str = "H+",
+) -> float:
+    """pH = -log10(γ c / c°) of the proton once c0 has come to equilibrium.
+
+    The totals present in c0 are conserved, as in solve_equilibrium, and solvent
+    species are held at their pure concentration unless prescribed says otherwise.
+
+    Raises:
+        ValueError: if the model has no proton species.
+        ConvergenceError: if the solve does not converge.
+    """
+    T = T if T is not None else model.default_T
+    if proton_species not in model.species_index:
+        raise ValueError(f"The model has no {proton_species!r} species to read the pH of.")
+    h = model.species_index[proton_species]
+    c = solve_equilibrium(model, c0, T=T, prescribed=_held(model, prescribed))
+    aux = model.make_aux(model.make_state(c, T))
+    return float(-np.log10(aux.gamma[h] * c[proton_species] / aux.c_ref[h]))
+
+
+def titration_curve(
+    model: ReactionModel,
+    sample: dict[str, float],
+    titrant: dict[str, float],
+    volumes: Union[float, Sequence[float]],
+    sample_volume: float,
+    T: Optional[float] = None,
+    prescribed: Optional[dict[str, float]] = None,
+    proton_species: str = "H+",
+) -> np.ndarray:
+    """pH of a sample after each addition of titrant.
+
+    A volume v of titrant added to a sample of volume V0 makes each
+    concentration (c_sample·V0 + c_titrant·v) / (V0 + v), so the sample is
+    diluted as the titrant comes in. Each mixture is brought to equilibrium on
+    its own and its pH read as equilibrium_pH reads it, so a point does not
+    depend on the ones before it.
+
+    Parameters:
+        model: assembled ReactionModel
+        sample: concentrations in the sample [mol/m³], by species name
+        titrant: concentrations in the titrant [mol/m³], by species name; for
+            0.1 M sodium hydroxide, {"Na+": 100.0, "OH-": 100.0}
+        volumes: titrant added at each point, in the unit of sample_volume
+        sample_volume: volume of the sample before any titrant is added
+
+    Returns:
+        the pH after each addition, one per volume
+
+    Raises:
+        ValueError: for a species the model does not have, a volume that is
+            negative or not finite, or a sample volume that is not positive.
+        ConvergenceError: if a solve does not converge.
+    """
+    names = list(dict.fromkeys([*sample, *titrant]))
+    unknown = [name for name in names if name not in model.species_index]
+    if unknown:
+        raise ValueError(f"The model has no species {', '.join(map(repr, unknown))}.")
+    if not (np.isfinite(sample_volume) and sample_volume > 0.0):
+        raise ValueError(f"sample_volume has to be positive, got {sample_volume}.")
+    volumes = np.atleast_1d(np.asarray(volumes, dtype=float))
+    if not np.all(np.isfinite(volumes) & (volumes >= 0.0)):
+        raise ValueError("The volumes of titrant have to be finite and not negative.")
+
+    pH = []
+    for v in volumes:
+        mixture = {name: (sample.get(name, 0.0) * sample_volume + titrant.get(name, 0.0) * v)
+                   / (sample_volume + v) for name in names}
+        pH.append(equilibrium_pH(model, mixture, T, prescribed, proton_species))
+    return np.array(pH)
