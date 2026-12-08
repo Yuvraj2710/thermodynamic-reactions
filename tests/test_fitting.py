@@ -170,15 +170,23 @@ def test_a_value_the_prediction_does_not_depend_on_leaves_the_others_determined(
     assert result.standard_errors["a"] == pytest.approx(0.1 / np.linalg.norm(x), rel=1e-6)
     assert np.isinf(result.standard_errors["b"])
 
+    alone = rx.fit(lambda b: 3.0 * x, 3.0 * x, initial={"b": 1.0}, sigma=0.1)
+    assert alone.values["b"] == 1.0 and np.isinf(alone.standard_errors["b"])
+
 
 def test_a_step_into_a_solve_that_fails_is_taken_back():
-    def predict(p):
-        if p > 6.0:
-            raise rx.ConvergenceError("no equilibrium found")
-        return [np.exp(p), np.exp(p)]
+    failed = []
 
-    # The first Gauss-Newton step from 0 goes to about 147.
-    result = rx.fit(predict, [np.exp(5.0)] * 2, initial={"p": 0.0})
+    def predict(p):
+        if p <= 1.0:
+            failed.append(p)
+            raise rx.ConvergenceError("no equilibrium found")
+        return [np.log(p), np.log(p)]
+
+    # The trust region starts as wide as the starting value, so the first step
+    # goes from 100 to 0, where the solve fails.
+    result = rx.fit(predict, [np.log(5.0)] * 2, initial={"p": 100.0})
+    assert failed
     assert result.values["p"] == pytest.approx(5.0, rel=1e-9)
 
 
