@@ -487,7 +487,7 @@ certificate's ±0.010 throughout.
 | `plots` | `setup_figure` and a colour-blind-safe `COLORS` palette; needs matplotlib, from the `plots` extra |
 | `simulator` | `to_simulator_reaction` |
 
-The C++ reaction model and the patch that registers it live in [`cpp/`][cpp].
+The C++ reaction model and the patches that build it into the solver live in [`cpp/`][cpp].
 
 Concentrations are in mol/m³ throughout, matching the solver. Solutes use the Henry
 convention with `c_ref = 1000 mol/m³`; solvents use the Raoult convention with `c_ref` from
@@ -500,7 +500,7 @@ reactions are added.
 
 ## Validation
 
-499 tests, including the reference cases:
+504 tests, including the reference cases:
 
 - `K = 4` with 1000 mol/m³ of A gives exactly 200/800
 - Davies `gamma(H+)` at `I = 150 mM`, 25 °C is 0.7600
@@ -569,6 +569,10 @@ as well. On the bound phase, a reaction among bound states relaxes at its analyt
 and comes to rest at its equilibrium to 1e-10, with Davies and with SIT in 1 M salt, while
 the analytic Jacobian matches automatic differentiation to 1e-11. In a column the same
 exchange loads the resin to the Python equilibrium, and the balances close to 1e-6.
+Driven by an external function that rises with time, `EXT_THERMODYNAMIC_REACTION` follows
+its exact solution to 1e-8, as the solver's own `EXT_MASS_ACTION_LAW` does once the solver
+is patched to hand the function on. Held at a constant value, it matches the plain model to
+1e-12 on a resin in a tank and in two column models.
 
 ## Scope
 

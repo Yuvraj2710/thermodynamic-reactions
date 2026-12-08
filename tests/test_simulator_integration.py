@@ -37,7 +37,7 @@ pytestmark = pytest.mark.skipif(
 T_END = 20.0
 N_TIMES = 201
 GROUP_KEYS = {"model", "solver", "return", "connections", "sections", "time_integrator",
-              "discretization", "weno", "sensitivity"}
+              "discretization", "weno", "sensitivity", "external"}
 
 
 def _batch_cstr(ncomp, init_c, reaction, analytic_jacobian=1):
@@ -79,7 +79,7 @@ def _batch_cstr(ncomp, init_c, reaction, analytic_jacobian=1):
 def _is_group(key):
     return (key in GROUP_KEYS or key.startswith("unit_") or key.startswith("sec_")
             or key.startswith("switch_") or key.startswith("particle_type_")
-            or key.startswith("param_") or "reaction_" in key)
+            or key.startswith("param_") or key.startswith("source_") or "reaction_" in key)
 
 
 def _write(f, prefix, obj):
@@ -847,3 +847,141 @@ def test_the_external_variant_refuses_values_per_section():
             reaction[f"EXT_THERMO_{name}_{order}"] = [0.0, 0.0]
     message = simulator_error(_sections(_batch_cstr(2, [1.0, 0.0], reaction), 2))
     assert "have to have one element per reaction (1)" in message
+
+
+# ── external functions ────────────────────────────────────────
+
+EXTERNAL_VELOCITY = 1e3
+POLYNOMIAL = ("", "_T", "_TT", "_TTT")
+
+
+def _with_external_function(config, time, data):
+    """Adds external function 0, linear between the points (TIME, DATA). The solver
+    reads it at t + (1 - z) / VELOCITY, so a tank, at z = 0, sees it 1 / VELOCITY early."""
+    config["model"]["external"] = {"source_000": {
+        "EXTFUN_TYPE": "LINEAR_INTERP_DATA", "TIME": time, "DATA": data,
+        "VELOCITY": EXTERNAL_VELOCITY}}
+    return config
+
+
+def _in_proportion_to_external_function(reaction, value):
+    """The EXT_ variant of a THERMODYNAMIC_REACTION group, whose constants take their
+    plain values while external function 0 holds `value`."""
+    external = {key: field for key, field in reaction.items()
+                if key not in ("TYPE", "THERMO_KFWD", "THERMO_KEQ")}
+    external.update(TYPE="EXT_THERMODYNAMIC_REACTION", EXTFUN=[0])
+    for name in ("KFWD", "KEQ"):
+        plain = np.asarray(reaction[f"THERMO_{name}"], dtype=float)
+        for suffix, terms in zip(POLYNOMIAL, (0.0, plain / value, 0.0, 0.0)):
+            external[f"EXT_THERMO_{name}{suffix}"] = np.broadcast_to(terms, plain.shape).tolist()
+    return external
+
+
+def _column_with_pores(reaction, method):
+    """A column fed A, whose bulk liquid and pore liquid each run the reaction. With FV
+    the solver builds its lumped rate model with pores for this, with DG its general
+    column model, and the two keep the reactions of the particles in different places."""
+    flow, t_end = 4e-8, 300.0
+    discretization = {
+        "FV": {"SPATIAL_METHOD": "FV", "NCOL": 20, "RECONSTRUCTION": "WENO", "GS_TYPE": 1,
+               "MAX_KRYLOV": 0, "MAX_RESTARTS": 10, "SCHUR_SAFETY": 1e-8,
+               "weno": {"BOUNDARY_MODEL": 0, "WENO_EPS": 1e-10, "WENO_ORDER": 3}},
+        "DG": {"SPATIAL_METHOD": "DG", "POLYDEG": 4, "NELEM": 10},
+    }[method]
+    return {
+        "model": {
+            "NUNITS": 3,
+            "connections": {"NSWITCHES": 1, "switch_000": {
+                "SECTION": 0, "CONNECTIONS": [0, 1, -1, -1, flow, 1, 2, -1, -1, flow]}},
+            "solver": {"GS_TYPE": 1, "MAX_KRYLOV": 0, "MAX_RESTARTS": 10, "SCHUR_SAFETY": 1e-8},
+            "unit_000": {"UNIT_TYPE": "INLET", "NCOMP": 2, "INLET_TYPE": "PIECEWISE_CUBIC_POLY",
+                         "sec_000": {"CONST_COEFF": [1.0, 0.0], "LIN_COEFF": [0.0, 0.0],
+                                     "QUAD_COEFF": [0.0, 0.0], "CUBE_COEFF": [0.0, 0.0]}},
+            "unit_001": {
+                "UNIT_TYPE": "COLUMN_MODEL_1D", "NCOMP": 2,
+                "GEOMETRY": "AXIAL_FLOW_CYLINDER", "FORWARD_FLOW": 1,
+                "BED_LENGTH": 0.1, "CROSS_SECTION_AREA": 1e-4, "COL_POROSITY": 0.4,
+                "COL_DISPERSION": 1e-7, "INIT_C": [0.0, 0.0], "NPARTYPE": 1,
+                "USE_ANALYTIC_JACOBIAN": 1, "NREAC_LIQUID": 1, "liquid_reaction_000": reaction,
+                "particle_type_000": {
+                    "HAS_FILM_DIFFUSION": True, "HAS_PORE_DIFFUSION": False,
+                    "PAR_POROSITY": 0.5, "PAR_RADIUS": 4.5e-5, "FILM_DIFFUSION": [1e-5] * 2,
+                    "NBOUND": [0, 0], "INIT_CP": [0.0, 0.0],
+                    "NREAC_LIQUID": 1, "liquid_reaction_000": reaction,
+                },
+                "discretization": {**discretization, "USE_ANALYTIC_JACOBIAN": 1},
+            },
+            "unit_002": {"UNIT_TYPE": "OUTLET", "NCOMP": 2},
+        },
+        "return": {"SPLIT_COMPONENTS_DATA": 0, "SPLIT_PORTS_DATA": 0,
+                   "unit_001": {"WRITE_SOLUTION_OUTLET": 1, "WRITE_SOLUTION_PARTICLE": 1}},
+        "solver": {
+            "NTHREADS": 1, "CONSISTENT_INIT_MODE": 1,
+            "USER_SOLUTION_TIMES": np.linspace(0.0, t_end, 61).tolist(),
+            "sections": {"NSEC": 1, "SECTION_TIMES": [0.0, t_end], "SECTION_CONTINUITY": []},
+            "time_integrator": {"ABSTOL": 1e-10, "RELTOL": 1e-8, "ALGTOL": 1e-10,
+                                "INIT_STEP_SIZE": 1e-8, "MAX_STEPS": 1000000},
+        },
+    }
+
+
+@pytest.mark.parametrize("model", ["THERMODYNAMIC_REACTION", "MASS_ACTION_LAW"])
+def test_an_external_function_drives_the_rate_constant_in_a_tank(model):
+    # k_f = 0.01 v and k_r = k_f / K for the value v of an external function that
+    # follows the time, which the tank sees as v = t + 1 / VELOCITY. A then relaxes as
+    # exp(-(1 + 1/K) * integral of k_f). The solver's own mass action law reads its
+    # external functions the same way.
+    slope, K = 0.01, 2.0
+    terms = {"KFWD": (0.0, slope, 0.0, 0.0)}
+    if model == "THERMODYNAMIC_REACTION":
+        reaction = {"TYPE": "EXT_THERMODYNAMIC_REACTION", "THERMO_STOICHIOMETRY": [-1.0, 1.0],
+                    "THERMO_CREF": [1.0, 1.0], "THERMO_ACTIVITY_MODEL": "IDEAL"}
+        prefix, terms["KEQ"] = "THERMO", (K, 0.0, 0.0, 0.0)
+    else:
+        reaction = {"TYPE": "EXT_MASS_ACTION_LAW", "MAL_STOICHIOMETRY": [-1.0, 1.0]}
+        prefix, terms["KBWD"] = "MAL", (0.0, slope / K, 0.0, 0.0)
+    reaction["EXTFUN"] = [0]
+    for name, coefficients in terms.items():
+        for suffix, value in zip(POLYNOMIAL, coefficients):
+            reaction[f"EXT_{prefix}_{name}{suffix}"] = [value]
+    config = _with_external_function(_batch_cstr(2, [1.0, 0.0], reaction),
+                                     time=[0.0, 2.0 * T_END], data=[0.0, 2.0 * T_END])
+    out = run_simulation(config)
+
+    t = np.linspace(0.0, T_END, N_TIMES)
+    a_end = 1.0 / (1.0 + K)
+    integral = slope * (t**2 / 2.0 + t / EXTERNAL_VELOCITY)
+    expected = a_end + (1.0 - a_end) * np.exp(-(1.0 + 1.0 / K) * integral)
+    assert np.max(np.abs(out[:, 0] - expected)) < 1e-8
+    assert np.max(np.abs(out.sum(axis=1) - 1.0)) < 1e-12
+
+
+@pytest.mark.parametrize("where", ["tank resin", "column FV", "column DG"])
+def test_the_external_variant_at_a_constant_value_runs_as_the_plain_model(where):
+    # Every unit keeps the reactions of its particles apart from those of its own
+    # liquid, so each place has to hand the external functions on. Here k_f and K are
+    # in proportion to an external function that stays at 2.
+    if where == "tank resin":
+        model = rx.ReactionModel([rx.Component("B1"), rx.Component("B2")], [rx.ThermodynamicReaction(
+            "B1 <-> B2", mode="kinetic", equilibrium_constant=rx.EquilibriumConstant(3.0),
+            rate_constant=rx.RateConstantFixed(500.0))])
+        reaction = rx.to_simulator_reaction(model, bound=["B1", "B2"])
+
+        def build(reaction):
+            return _tank_with_resin([2.0, 0.5], [1, 1], [1.5, 0.25], "solid", reaction)
+        output = ("unit_000/SOLUTION_SOLID",)
+    else:
+        reaction = _davies_charged(THERMO_KFWD=[0.05])
+
+        def build(reaction):
+            return _column_with_pores(reaction, where.split()[1])
+        output = ("unit_001/SOLUTION_OUTLET", "unit_001/SOLUTION_PARTICLE")
+
+    plain = run_simulation(build(reaction), output=output)
+    external = run_simulation(_with_external_function(
+        build(_in_proportion_to_external_function(reaction, 2.0)), time=[0.0, 1.0], data=[2.0, 2.0]),
+        output=output)
+
+    for p, e in zip(plain, external):
+        assert np.max(np.abs(p)) > 0.1
+        np.testing.assert_allclose(e, p, rtol=0.0, atol=1e-12)

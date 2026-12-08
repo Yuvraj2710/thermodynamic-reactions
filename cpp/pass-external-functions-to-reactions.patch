@@ -1,0 +1,196 @@
+diff --git a/src/libcadet/model/ColumnModel1D.cpp b/src/libcadet/model/ColumnModel1D.cpp
+index d578fc58..ce119b98 100644
+--- a/src/libcadet/model/ColumnModel1D.cpp
++++ b/src/libcadet/model/ColumnModel1D.cpp
+@@ -1765,6 +1765,13 @@ void ColumnModel1D<ConvDispOperator>::setExternalFunctions(IExternalFunction** e
+ 		if (bm)
+ 			bm->setExternalFunctions(extFuns, size);
+ 	}
++
++	_reaction.setExternalFunctions(extFuns, size);
++	for (IParticleModel* particle : _particles)
++	{
++		if (particle)
++			particle->setReactionExternalFunctions(extFuns, size);
++	}
+ }
+ 
+ template <typename ConvDispOperator>
+diff --git a/src/libcadet/model/ColumnModel2D.cpp b/src/libcadet/model/ColumnModel2D.cpp
+index a51001d3..540019c1 100644
+--- a/src/libcadet/model/ColumnModel2D.cpp
++++ b/src/libcadet/model/ColumnModel2D.cpp
+@@ -1535,6 +1535,13 @@ void ColumnModel2D::setExternalFunctions(IExternalFunction** extFuns, unsigned i
+ 		if (bm)
+ 			bm->setExternalFunctions(extFuns, size);
+ 	}
++
++	_reaction.setExternalFunctions(extFuns, size);
++	for (IParticleModel* particle : _particles)
++	{
++		if (particle)
++			particle->setReactionExternalFunctions(extFuns, size);
++	}
+ }
+ 
+ unsigned int ColumnModel2D::localOutletComponentIndex(unsigned int port) const CADET_NOEXCEPT
+diff --git a/src/libcadet/model/GeneralRateModel.cpp b/src/libcadet/model/GeneralRateModel.cpp
+index 572676e4..d1d43d2b 100644
+--- a/src/libcadet/model/GeneralRateModel.cpp
++++ b/src/libcadet/model/GeneralRateModel.cpp
+@@ -2754,6 +2754,13 @@ void GeneralRateModel<ConvDispOperator>::setExternalFunctions(IExternalFunction*
+ 		if (bm)
+ 			bm->setExternalFunctions(extFuns, size);
+ 	}
++
++	_reaction.setExternalFunctions(extFuns, size);
++	for (ReactionSystem* reactions : _reacParticle)
++	{
++		if (reactions)
++			reactions->setExternalFunctions(extFuns, size);
++	}
+ }
+ 
+ template <typename ConvDispOperator>
+diff --git a/src/libcadet/model/GeneralRateModel2D.cpp b/src/libcadet/model/GeneralRateModel2D.cpp
+index 7e71b2cf..5252ade7 100644
+--- a/src/libcadet/model/GeneralRateModel2D.cpp
++++ b/src/libcadet/model/GeneralRateModel2D.cpp
+@@ -2238,6 +2238,13 @@ void GeneralRateModel2D::setExternalFunctions(IExternalFunction** extFuns, unsig
+ 		if (bm)
+ 			bm->setExternalFunctions(extFuns, size);
+ 	}
++
++	_reaction.setExternalFunctions(extFuns, size);
++	for (ReactionSystem* reactions : _reacParticle)
++	{
++		if (reactions)
++			reactions->setExternalFunctions(extFuns, size);
++	}
+ }
+ 
+ unsigned int GeneralRateModel2D::localOutletComponentIndex(unsigned int port) const CADET_NOEXCEPT
+diff --git a/src/libcadet/model/LumpedRateModelWithPores.cpp b/src/libcadet/model/LumpedRateModelWithPores.cpp
+index e0ee87f3..26562c26 100644
+--- a/src/libcadet/model/LumpedRateModelWithPores.cpp
++++ b/src/libcadet/model/LumpedRateModelWithPores.cpp
+@@ -1537,6 +1537,13 @@ void LumpedRateModelWithPores<ConvDispOperator>::setExternalFunctions(IExternalF
+ 		if (bm)
+ 			bm->setExternalFunctions(extFuns, size);
+ 	}
++
++	_reaction.setExternalFunctions(extFuns, size);
++	for (ReactionSystem* reactions : _reacParticle)
++	{
++		if (reactions)
++			reactions->setExternalFunctions(extFuns, size);
++	}
+ }
+ 
+ template <typename ConvDispOperator>
+diff --git a/src/libcadet/model/LumpedRateModelWithoutPores.cpp b/src/libcadet/model/LumpedRateModelWithoutPores.cpp
+index d951b5ca..d77e456b 100644
+--- a/src/libcadet/model/LumpedRateModelWithoutPores.cpp
++++ b/src/libcadet/model/LumpedRateModelWithoutPores.cpp
+@@ -945,6 +945,8 @@ void LumpedRateModelWithoutPores<ConvDispOperator>::setExternalFunctions(IExtern
+ {
+ 	if (_binding[0])
+ 		_binding[0]->setExternalFunctions(extFuns, size);
++
++	_reaction.setExternalFunctions(extFuns, size);
+ }
+ 
+ template <typename ConvDispOperator>
+diff --git a/src/libcadet/model/LumpedRateModelWithoutPoresDG.cpp b/src/libcadet/model/LumpedRateModelWithoutPoresDG.cpp
+index d8c704c4..08084c6c 100644
+--- a/src/libcadet/model/LumpedRateModelWithoutPoresDG.cpp
++++ b/src/libcadet/model/LumpedRateModelWithoutPoresDG.cpp
+@@ -1042,6 +1042,8 @@ namespace cadet
+ 		{
+ 			if (_binding[0])
+ 				_binding[0]->setExternalFunctions(extFuns, size);
++
++			_reaction.setExternalFunctions(extFuns, size);
+ 		}
+ 
+ 		template <typename ConvDispOperator>
+diff --git a/src/libcadet/model/MultiChannelTransportModel.cpp b/src/libcadet/model/MultiChannelTransportModel.cpp
+index bfff9484..b983dd5f 100644
+--- a/src/libcadet/model/MultiChannelTransportModel.cpp
++++ b/src/libcadet/model/MultiChannelTransportModel.cpp
+@@ -911,6 +911,7 @@ void MultiChannelTransportModel::multiplyWithDerivativeJacobian(const Simulation
+ void MultiChannelTransportModel::setExternalFunctions(IExternalFunction** extFuns, unsigned int size)
+ {
+ 	// TODO: Add exchange here
++	_reaction.setExternalFunctions(extFuns, size);
+ }
+ 
+ unsigned int MultiChannelTransportModel::localOutletComponentIndex(unsigned int port) const CADET_NOEXCEPT
+diff --git a/src/libcadet/model/StirredTankModel.cpp b/src/libcadet/model/StirredTankModel.cpp
+index 1457a5a1..67583737 100644
+--- a/src/libcadet/model/StirredTankModel.cpp
++++ b/src/libcadet/model/StirredTankModel.cpp
+@@ -1498,6 +1498,13 @@ void StirredTankModel::setExternalFunctions(IExternalFunction** extFuns, unsigne
+ 		if (bm)
+ 			bm->setExternalFunctions(extFuns, size);
+ 	}
++
++	_reaction.setExternalFunctions(extFuns, size);
++	for (IParticleModel* particle : _particles)
++	{
++		if (particle)
++			particle->setReactionExternalFunctions(extFuns, size);
++	}
+ }
+ 
+ bool StirredTankModel::setParameter(const ParameterId& pId, double value)
+diff --git a/src/libcadet/model/particle/ParticleModel.hpp b/src/libcadet/model/particle/ParticleModel.hpp
+index bbf4d5f9..3438dfbc 100644
+--- a/src/libcadet/model/particle/ParticleModel.hpp
++++ b/src/libcadet/model/particle/ParticleModel.hpp
+@@ -184,6 +184,14 @@ namespace cadet
+ 			inline IBindingModel* getBinding() const CADET_NOEXCEPT { return _binding; }
+ 			inline bool bindingParDep() const CADET_NOEXCEPT { return _bindingParDep; }
+ 			inline const ReactionSystem* getReaction() const CADET_NOEXCEPT { return &_reaction; }
++
++			/**
++			 * @brief Passes the external functions to the reaction models of this particle type
++			 * @details The unit operation passes them to the binding model itself.
++			 * @param [in] extFuns Pointer to array of IExternalFunction objects of size @p size
++			 * @param [in] size Number of elements in the IExternalFunction array @p extFuns
++			 */
++			inline void setReactionExternalFunctions(IExternalFunction** extFuns, unsigned int size) { _reaction.setExternalFunctions(extFuns, size); }
+ 			inline bool reactionParDep() const CADET_NOEXCEPT { return _reactionParDep; }
+ 
+ 			virtual inline const active& getPorosity() const CADET_NOEXCEPT = 0;
+diff --git a/src/libcadet/model/reaction/ReactionSystem.hpp b/src/libcadet/model/reaction/ReactionSystem.hpp
+index b71c4fdc..0fb317ce 100644
+--- a/src/libcadet/model/reaction/ReactionSystem.hpp
++++ b/src/libcadet/model/reaction/ReactionSystem.hpp
+@@ -512,6 +512,26 @@ struct ReactionSystem
+             }
+         }
+ 
++        /**
++         * @brief Passes the external functions to the reaction models of every phase
++         * @details An externally dependent reaction model (@c EXT_ prefix) looks its external
++         *          functions up in what it is given here, so a unit operation has to call this
++         *          for each of its reaction systems, next to setting them for its binding models.
++         * @param extFuns Pointer to array of IExternalFunction objects of size @p size
++         * @param size Number of elements in the IExternalFunction array @p extFuns
++         */
++        void setExternalFunctions(IExternalFunction** extFuns, unsigned int size)
++        {
++            for (auto& phasePair : _phaseMap)
++            {
++                for (IDynamicReactionModel* reaction : phasePair.second.dynReactions)
++                {
++                    if (reaction)
++                        reaction->setExternalFunctions(extFuns, size);
++                }
++            }
++        }
++
+         void getAllParameterValues(std::unordered_map<ParameterId, double>& data)
+         {
+             for (const auto& phasePair : _phaseMap)
