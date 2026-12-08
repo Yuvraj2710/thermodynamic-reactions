@@ -348,3 +348,48 @@ def test_custom_activity_model_is_rejected_for_bound_species_alone():
         activity_coefficient=ActivityCoefficientCustom(lambda s, a, z: np.ones(2)))
     with pytest.raises(NotImplementedError, match="custom activity model"):
         to_simulator_reaction(model, bound=["B1", "B2"])
+
+
+# ── a temperature for each section ────────────────────────────
+
+@pytest.mark.parametrize("make", [ActivityCoefficientIdeal, ActivityCoefficientDavies,
+                                  ActivityCoefficientDebyeHuckel,
+                                  functools.partial(ActivityCoefficientSIT, {})],
+                         ids=["Ideal", "Davies", "Debye-Hückel", "SIT"])
+def test_each_section_is_exported_as_at_its_own_temperature(make):
+    # Two reactions at three temperatures. THERMO_KFWD and THERMO_KEQ give each section's
+    # values in turn, one per reaction, and the temperature and the Debye-Hückel
+    # coefficients one per section, as an export at that section's temperature gives
+    # them. Everything else holds for every section.
+    A, B, C = Component("A"), Component("B"), Component("C")
+    model = ReactionModel([A, B, C, common.water], [
+        ThermodynamicReaction("A <-> B", mode="kinetic",
+                              equilibrium_constant=EquilibriumConstantVantHoff(dH=-20e3, dS=-50.0),
+                              rate_constant=RateConstantArrhenius(A=1e6, Ea=20e3)),
+        ThermodynamicReaction("B <-> C", mode="equil",
+                              equilibrium_constant=EquilibriumConstantVantHoff(dH=10e3, dS=20.0)),
+    ], activity_coefficient=make())
+    temperatures = [298.15, 310.0, 330.0]
+    config = to_simulator_reaction(model, T=temperatures)
+    each = [to_simulator_reaction(model, T=T) for T in temperatures]
+
+    assert config.keys() == each[0].keys()
+    for field, value in config.items():
+        if field in ("THERMO_KFWD", "THERMO_KEQ"):
+            assert value == [v for single in each for v in single[field]]
+        elif field in ("THERMO_TEMPERATURE", "THERMO_DH_A", "THERMO_DH_B"):
+            assert value == [single[field] for single in each]
+        else:
+            assert all(value == single[field] for single in each)
+    assert len(set(config["THERMO_KEQ"])) == 6
+
+
+def test_one_temperature_in_a_sequence_holds_for_every_section():
+    model = _kinetic_model(extra=[common.water], activity_coefficient=ActivityCoefficientDavies())
+    assert to_simulator_reaction(model, T=[310.0]) == to_simulator_reaction(model, T=310.0)
+
+
+@pytest.mark.parametrize("T", [[], [[298.15, 310.0]]], ids=["empty", "nested"])
+def test_temperatures_that_are_not_one_per_section_are_refused(T):
+    with pytest.raises(ValueError, match="one per section"):
+        to_simulator_reaction(_kinetic_model(), T=T)

@@ -37,7 +37,7 @@ pytestmark = pytest.mark.skipif(
 T_END = 20.0
 N_TIMES = 201
 GROUP_KEYS = {"model", "solver", "return", "connections", "sections", "time_integrator",
-              "discretization", "weno"}
+              "discretization", "weno", "sensitivity"}
 
 
 def _batch_cstr(ncomp, init_c, reaction, analytic_jacobian=1):
@@ -79,7 +79,7 @@ def _batch_cstr(ncomp, init_c, reaction, analytic_jacobian=1):
 def _is_group(key):
     return (key in GROUP_KEYS or key.startswith("unit_") or key.startswith("sec_")
             or key.startswith("switch_") or key.startswith("particle_type_")
-            or "reaction_" in key)
+            or key.startswith("param_") or "reaction_" in key)
 
 
 def _write(f, prefix, obj):
@@ -109,7 +109,8 @@ def _write(f, prefix, obj):
 
 def run_simulation(model, output="unit_000/SOLUTION_BULK"):
     """Runs a model through the simulator binary and returns one solution array,
-    or one per name for a tuple of names."""
+    or one per name for a tuple of names. A name is in /output/solution unless it
+    starts with /."""
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "sim.h5"
         with h5py.File(path, "w") as f:
@@ -122,9 +123,12 @@ def run_simulation(model, output="unit_000/SOLUTION_BULK"):
         )
 
         with h5py.File(path, "r") as f:
+            def read(name):
+                return np.array(f[name if name.startswith("/") else f"/output/solution/{name}"])
+
             if isinstance(output, tuple):
-                return tuple(np.array(f[f"/output/solution/{name}"]) for name in output)
-            return np.array(f[f"/output/solution/{output}"])
+                return tuple(read(name) for name in output)
+            return read(output)
 
 
 def simulator_error(model):
@@ -656,3 +660,190 @@ def test_a_reaction_across_the_phases_is_refused_with_a_bound_state_per_componen
     message = simulator_error(_tank_with_reaction_in(group, reaction, nbound=(1, 1, 1)))
     assert ("belongs in a cross_phase_reaction group, but sits in a liquid_reaction or "
             "solid_reaction group") in message
+
+
+# ── a temperature for each section ────────────────────────────
+
+T_BEFORE, T_AFTER = 298.15, 330.0
+
+
+def _sections(config, n):
+    """Divides the run into n sections of equal length."""
+    config["solver"]["sections"] = {"NSEC": n, "SECTION_TIMES": np.linspace(0.0, T_END, n + 1).tolist(),
+                                    "SECTION_CONTINUITY": [0] * (n - 1)}
+    return config
+
+
+def _warming(mode, **kw):
+    """A <-> B- with a van't Hoff K, in salt, with the Davies A of water at the temperature."""
+    K = rx.EquilibriumConstantVantHoff(dH=-20e3, dS=-50.0)
+    model = rx.ReactionModel(
+        [rx.Component("A", charge=0), rx.Component("B-", charge=-1)],
+        [rx.ThermodynamicReaction("A <-> B-", mode=mode, equilibrium_constant=K, **kw)],
+        ionic_strength=rx.IonicStrengthBackground(I_bg=150.0),
+        activity_coefficient=rx.ActivityCoefficientDavies(epsilon_r=water_relative_permittivity),
+    )
+    model.c_refs = np.array([1.0, 1.0])
+    return model
+
+
+def _warming_tank(analytic_jacobian=1):
+    """The batch, kinetic, with the temperature stepped up half way."""
+    model = _warming("kinetic", rate_constant=rx.RateConstantArrhenius(A=1e3, Ea=20e3))
+    reaction = rx.to_simulator_reaction(model, T=[T_BEFORE, T_AFTER])
+    return model, _sections(_batch_cstr(2, [1.0, 0.0], reaction, analytic_jacobian), 2)
+
+
+SENSITIVITY = "/output/sensitivity/param_000/unit_000/SENS_BULK"
+
+
+def _keq_sensitivity(config, section):
+    """Asks a tank for the sensitivity to THERMO_KEQ of reaction 0 in a section. The
+    solver puts the reactions of a unit's own liquid under particle type 0."""
+    config["sensitivity"] = {"NSENS": 1, "SENS_METHOD": "ad1", "param_000": {
+        "SENS_UNIT": [0], "SENS_NAME": "THERMO_KEQ", "SENS_COMP": [-1], "SENS_PARTYPE": [0],
+        "SENS_BOUNDPHASE": [-1], "SENS_REACTION": [0], "SENS_SECTION": [section],
+        "SENS_ABSTOL": [1e-10], "SENS_FACTOR": [1.0]}}
+    config["return"]["unit_000"]["WRITE_SENS_BULK"] = 1
+    return config
+
+
+def test_a_temperature_step_follows_the_python_model_section_by_section():
+    # K, k_f and the Davies A all change at the step. The Python model, run one section
+    # at a time from where the last one ended, follows the same path to within 1e-9.
+    model, config = _warming_tank()
+    out = run_simulation(config)
+
+    start, path = {"A": 1.0, "B-": 0.0}, []
+    for span, T in (((0.0, T_END / 2), T_BEFORE), ((T_END / 2, T_END), T_AFTER)):
+        section = rx.simulate(model, start, span, T=T, n_points=N_TIMES // 2 + 1,
+                              rtol=1e-12, atol=1e-14)
+        path.append(section.y.T[1:] if path else section.y.T)
+        start = dict(zip(model.species_names, section.y[:, -1]))
+
+    assert np.max(np.abs(out - np.concatenate(path))) < 1e-8
+
+
+def test_analytic_jacobian_matches_automatic_differentiation_across_a_temperature_step():
+    # The Davies A enters the activity coupling of the analytic Jacobian. Newton's method
+    # makes up for a Jacobian that is a little off, so the solution hardly shows one, but
+    # the forward sensitivities are solved with it. Taking the first section's A in the
+    # second moves them by 8e-8; with the section's own they agree to round-off.
+    runs = [run_simulation(_keq_sensitivity(_warming_tank(analytic_jacobian)[1], 1),
+                           output=("unit_000/SOLUTION_BULK", SENSITIVITY))
+            for analytic_jacobian in (1, 0)]
+    for analytic, autodiff in zip(*runs):
+        assert np.max(np.abs(analytic - autodiff)) < 1e-12
+
+
+def test_rapid_equilibrium_is_at_the_new_temperature_from_the_step():
+    # At the step the tank's consistent initialisation moves the state onto the new
+    # equilibrium, so the last output before it is at one temperature's equilibrium
+    # and the first after it at the other's.
+    reaction = rx.to_simulator_reaction(_warming("equil"), T=[T_BEFORE, T_AFTER])
+    out = run_simulation(_sections(_batch_cstr(2, [1.0, 0.0], reaction), 2))
+
+    for T, row in ((T_BEFORE, out[N_TIMES // 2]), (T_AFTER, out[N_TIMES // 2 + 1])):
+        expected = rx.solve_equilibrium(_warming("equil"), c0={"A": 1.0, "B-": 0.0}, T=T)
+        np.testing.assert_allclose(row, [expected["A"], expected["B-"]], rtol=1e-8)
+
+
+def test_a_column_follows_a_temperature_step():
+    # Fast kinetics hold every cell at the equilibrium of the section's temperature. The
+    # feed, made up at the first temperature, leaves at the second's equilibrium.
+    t_end, n_times, flow = 600.0, 121, 4e-8
+    total = {"A": 10.0, "B-": 0.0}
+    before, after = (rx.solve_equilibrium(_warming("equil"), c0=total, T=T)
+                     for T in (T_BEFORE, T_AFTER))
+    feed = [before["A"], before["B-"]]
+
+    def inlet():
+        return {"CONST_COEFF": feed, "LIN_COEFF": [0.0, 0.0], "QUAD_COEFF": [0.0, 0.0],
+                "CUBE_COEFF": [0.0, 0.0]}
+
+    model = _warming("kinetic", rate_constant=rx.RateConstantFixed(1e6))
+    config = {
+        "model": {
+            "NUNITS": 3,
+            "connections": {"NSWITCHES": 1, "switch_000": {
+                "SECTION": 0, "CONNECTIONS": [0, 1, -1, -1, flow, 1, 2, -1, -1, flow]}},
+            "solver": {"GS_TYPE": 1, "MAX_KRYLOV": 0, "MAX_RESTARTS": 10, "SCHUR_SAFETY": 1e-8},
+            "unit_000": {"UNIT_TYPE": "INLET", "NCOMP": 2, "INLET_TYPE": "PIECEWISE_CUBIC_POLY",
+                         "sec_000": inlet(), "sec_001": inlet()},
+            "unit_001": {
+                "UNIT_TYPE": "COLUMN_MODEL_1D", "NCOMP": 2,
+                "GEOMETRY": "AXIAL_FLOW_CYLINDER", "FORWARD_FLOW": 1,
+                "BED_LENGTH": 0.1, "CROSS_SECTION_AREA": 1e-4, "COL_POROSITY": 0.4,
+                "COL_DISPERSION": 1e-7, "INIT_C": feed, "NPARTYPE": 0, "USE_ANALYTIC_JACOBIAN": 1,
+                "NREAC_LIQUID": 1,
+                "liquid_reaction_000": rx.to_simulator_reaction(model, T=[T_BEFORE, T_AFTER]),
+                "discretization": {"SPATIAL_METHOD": "DG", "POLYDEG": 4, "NELEM": 10,
+                                   "USE_ANALYTIC_JACOBIAN": 1},
+            },
+            "unit_002": {"UNIT_TYPE": "OUTLET", "NCOMP": 2},
+        },
+        "return": {"SPLIT_COMPONENTS_DATA": 0, "SPLIT_PORTS_DATA": 0,
+                   "unit_001": {"WRITE_SOLUTION_OUTLET": 1}},
+        "solver": {
+            "NTHREADS": 1, "CONSISTENT_INIT_MODE": 1,
+            "USER_SOLUTION_TIMES": np.linspace(0.0, t_end, n_times).tolist(),
+            "sections": {"NSEC": 2, "SECTION_TIMES": [0.0, 100.0, t_end], "SECTION_CONTINUITY": [0]},
+            "time_integrator": {"ABSTOL": 1e-12, "RELTOL": 1e-8, "ALGTOL": 1e-12,
+                                "INIT_STEP_SIZE": 1e-8, "MAX_STEPS": 1000000},
+        },
+    }
+    outlet = run_simulation(config, output="unit_001/SOLUTION_OUTLET")
+
+    t = np.linspace(0.0, t_end, n_times)
+    np.testing.assert_allclose(outlet[t < 100.0], np.broadcast_to(feed, (20, 2)), rtol=1e-9)
+    np.testing.assert_allclose(outlet[-1], [after["A"], after["B-"]], rtol=1e-9)
+
+
+def test_a_sensitivity_names_a_value_of_one_section_by_reaction_and_section():
+    # THERMO_KEQ of the second section is reaction 0 in section 1. Its sensitivity stays
+    # zero until the step and then agrees with a central difference.
+    keq = [2.0, 5.0]
+
+    def tank(keq):
+        return _sections(_batch_cstr(2, [1.0, 0.0], _davies_charged(THERMO_KEQ=list(keq))), 2)
+
+    sensitivity = run_simulation(_keq_sensitivity(tank(keq), 1), output=SENSITIVITY)
+    h = 1e-6 * keq[1]
+    up, down = (run_simulation(tank([keq[0], keq[1] + step])) for step in (h, -h))
+
+    assert np.all(sensitivity[:N_TIMES // 2 + 1] == 0.0)
+    assert np.max(np.abs(sensitivity[N_TIMES // 2 + 1:])) > 0.01
+    np.testing.assert_allclose(sensitivity, (up - down) / (2.0 * h), rtol=0.0, atol=1e-8)
+
+
+@pytest.mark.parametrize("fields, n_sections, message", [
+    ({"THERMO_KEQ": [2.0, 3.0]}, 3,
+     "has values for 2 sections, but the simulation reaches section 2"),
+    ({"THERMO_KEQ": [2.0, 3.0], "THERMO_DH_A": [0.509, 0.52, 0.53]}, 3,
+     "THERMO_DH_A has values for 3 sections, but THERMO_KEQ for 2"),
+], ids=["too few", "disagreeing"])
+def test_values_for_another_number_of_sections_are_refused(fields, n_sections, message):
+    # The solver does not tell a reaction how many sections there are, so values for
+    # too few are refused on reaching the first section they lack
+    config = _sections(_batch_cstr(2, [1.0, 0.0], _davies_charged(**fields)), n_sections)
+    assert message in simulator_error(config)
+
+
+def test_constants_that_are_not_one_per_reaction_in_each_section_are_refused():
+    reaction = _thermo(THERMO_STOICHIOMETRY=[-1.0, 0.0, 1.0, -1.0, 0.0, 1.0], THERMO_CREF=[1.0] * 3,
+                       THERMO_KFWD=[1.0, 1.0], THERMO_KEQ=[2.0, 2.0, 2.0])
+    message = simulator_error(_batch_cstr(3, [1.0, 0.0, 0.0], reaction))
+    assert ("THERMO_KEQ has to have one element per reaction (2), or one per reaction in each "
+            "section, but has 3") in message
+
+
+def test_the_external_variant_refuses_values_per_section():
+    # Its external function varies the constants over time already, and the solver
+    # evaluates them into a cache with room for one per reaction
+    reaction = {"TYPE": "EXT_THERMODYNAMIC_REACTION", "THERMO_STOICHIOMETRY": [-1.0, 1.0]}
+    for name, value in (("KFWD", 1.0), ("KEQ", 2.0)):
+        reaction[f"EXT_THERMO_{name}"] = [value, value]
+        for order in ("T", "TT", "TTT"):
+            reaction[f"EXT_THERMO_{name}_{order}"] = [0.0, 0.0]
+    message = simulator_error(_sections(_batch_cstr(2, [1.0, 0.0], reaction), 2))
+    assert "have to have one element per reaction (1)" in message

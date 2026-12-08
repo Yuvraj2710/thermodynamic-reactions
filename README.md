@@ -292,8 +292,12 @@ the liquid only.
 The transport solver has no energy balance, so temperature is a configuration value there
 rather than a state variable. All temperature dependence is therefore resolved on this side
 and handed over as plain numbers, which keeps one tested implementation of the
-thermodynamics instead of a second one in C++. See [`cpp/README.md`][cpp-readme] for the
-build steps, the full field reference and the Jacobian derivation.
+thermodynamics instead of a second one in C++. The temperature can still change from one
+section of the simulation to the next: with one temperature per section,
+`T=[298.15, 310.0]`, each section takes `K`, `k_f` and the activity coefficients at its
+own. In a column only kinetic reactions follow such a step. See
+[`cpp/README.md`][cpp-readme] for why, the build steps, the full field reference and the
+Jacobian derivation.
 
 Where a construct has no equivalent in the solver — an irreversible reaction, a
 Michaelis-Menten rate law, a custom rate law or activity model — the export raises and
@@ -428,7 +432,7 @@ reactions are added.
 
 ## Validation
 
-458 tests, including the reference cases:
+474 tests, including the reference cases:
 
 - `K = 4` with 1000 mol/m³ of A gives exactly 200/800
 - Davies `gamma(H+)` at `I = 150 mM`, 25 °C is 0.7600
