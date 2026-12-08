@@ -2,15 +2,16 @@
 
 The transport solver solves no energy balance, so temperature is a configuration value
 rather than a state variable. All temperature dependence therefore lives here:
-K(T) and k_f(T) are evaluated once at the operating temperature and handed to
-the C++ model as plain numbers, which keeps a single tested implementation of
-the thermodynamics instead of a second one in C++.
+K(T) and k_f(T) are evaluated at the operating temperature, or at that of each
+section of the simulation, and handed to the C++ model as plain numbers, which
+keeps a single tested implementation of the thermodynamics instead of a second
+one in C++.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
-from typing import Optional
+from collections.abc import Iterable, Sequence
+from typing import Optional, Union
 
 import numpy as np
 
@@ -35,7 +36,8 @@ from .reactions import (
 )
 
 
-def to_simulator_reaction(model: ReactionModel, T: Optional[float] = None, *,
+def to_simulator_reaction(model: ReactionModel,
+                          T: Optional[Union[float, Sequence[float]]] = None, *,
                           bound: Iterable[str] = (), phase_ratio: Optional[float] = None) -> dict:
     """Build the configuration group for a reaction model.
 
@@ -64,9 +66,16 @@ def to_simulator_reaction(model: ReactionModel, T: Optional[float] = None, *,
       balances to close, and phase_ratio, the liquid volume per solid volume,
       converts them to the solid volume the solver holds them in.
 
+    For a temperature that changes from one section of the simulation to the
+    next, give T one temperature per section. THERMO_KFWD and THERMO_KEQ then
+    hold one value per reaction in each section, section by section, and
+    THERMO_TEMPERATURE and the Debye-Hückel coefficients one per section. The
+    simulation has to have as many sections as T has temperatures.
+
     Parameters:
         model: assembled ReactionModel
-        T: operating temperature [K] (defaults to model.default_T)
+        T: operating temperature [K] (defaults to model.default_T), or a
+            sequence of one temperature per section
         bound: names of the species that are bound states
         phase_ratio: liquid volume per solid volume, required across the
             phases: ε_p / (1 − ε_p) in the pores of a particle with porosity
@@ -76,7 +85,7 @@ def to_simulator_reaction(model: ReactionModel, T: Optional[float] = None, *,
     Returns:
         dict of field names to values
     """
-    T = T if T is not None else model.default_T
+    temperatures = _section_temperatures(T if T is not None else model.default_T)
 
     if not model.reactions:
         raise ValueError("Cannot export a reaction model with no reactions")
@@ -102,7 +111,7 @@ def to_simulator_reaction(model: ReactionModel, T: Optional[float] = None, *,
 
     k_fwd, k_eq, is_kinetic = [], [], []
     for rxn in model.reactions:
-        kf, keq = _rate_and_equilibrium(rxn, T)
+        kf, keq = zip(*(_rate_and_equilibrium(rxn, T_section) for T_section in temperatures))
         if solid and rxn.mode == "equil":
             raise ValueError(
                 f"Reaction {rxn.stoichiometry_str!r} has mode='equil', but the solver imposes "
@@ -111,8 +120,8 @@ def to_simulator_reaction(model: ReactionModel, T: Optional[float] = None, *,
                 "large rate constant, which relaxes onto the same equilibrium, or export the "
                 "reactions of the liquid as a model of their own."
             )
-        k_fwd.append(float(kf))
-        k_eq.append(float(keq))
+        k_fwd.append(kf)
+        k_eq.append(keq)
         is_kinetic.append(0 if rxn.mode == "equil" else 1)
 
     exponents_fwd = _exponent_matrix(model, "exponents_fwd")
@@ -124,8 +133,9 @@ def to_simulator_reaction(model: ReactionModel, T: Optional[float] = None, *,
             config[f"THERMO_STOICHIOMETRY{suffix}"] = _floats(model.S[rows])
             config[f"THERMO_EXPONENTS_FWD{suffix}"] = _floats(exponents_fwd[rows])
             config[f"THERMO_EXPONENTS_BWD{suffix}"] = _floats(exponents_bwd[rows])
-    config["THERMO_KFWD"] = k_fwd
-    config["THERMO_KEQ"] = k_eq
+    # By reaction and section, which the solver reads section by section
+    config["THERMO_KFWD"] = _floats(np.transpose(k_fwd))
+    config["THERMO_KEQ"] = _floats(np.transpose(k_eq))
 
     if liquid:
         rows = [model.species_index[name] for name in liquid]
@@ -139,11 +149,11 @@ def to_simulator_reaction(model: ReactionModel, T: Optional[float] = None, *,
         config["THERMO_CREF_SOLID"] = _floats(scale * model.c_refs[rows])
     if across:
         config["THERMO_PHASE_RATIO"] = float(phase_ratio)
-    config["THERMO_TEMPERATURE"] = float(T)
+    config["THERMO_TEMPERATURE"] = _per_section(temperatures)
     config["IS_KINETIC"] = is_kinetic
 
     if liquid:
-        config.update(_activity_fields(model.activity_model, T, liquid))
+        config.update(_activity_fields(model.activity_model, temperatures, liquid))
         config["THERMO_IONIC_STRENGTH_BG"] = float(
             _background_ionic_strength(model.ionic_strength_model)
         )
@@ -204,6 +214,22 @@ def _floats(values) -> list[float]:
     return [float(v) for v in np.asarray(values).ravel()]
 
 
+def _section_temperatures(T) -> list[float]:
+    """T as a list: one temperature for all sections, or one for each."""
+    if np.ndim(T) == 0:
+        return [float(T)]
+    if np.ndim(T) != 1 or len(T) == 0:
+        raise ValueError(
+            f"T has to be a temperature, or a sequence of one per section, but is {T!r}")
+    return _floats(T)
+
+
+def _per_section(values) -> Union[float, list[float]]:
+    """A value for every section, or a list of one per section."""
+    values = _floats(values)
+    return values[0] if len(values) == 1 else values
+
+
 def _rate_and_equilibrium(rxn, T: float) -> tuple[float, float]:
     """Resolve a reaction to the (k_f, K) pair the C++ model expects."""
     if isinstance(rxn, ThermodynamicReaction):
@@ -259,7 +285,7 @@ def _no_solver_equivalent(activity_model: ActivityCoefficientBase) -> NotImpleme
     )
 
 
-def _activity_fields(activity_model: ActivityCoefficientBase, T: float,
+def _activity_fields(activity_model: ActivityCoefficientBase, temperatures: list[float],
                      species_names: list[str]) -> dict:
     if isinstance(activity_model, ActivityCoefficientIdeal):
         return {"THERMO_ACTIVITY_MODEL": "IDEAL"}
@@ -267,15 +293,15 @@ def _activity_fields(activity_model: ActivityCoefficientBase, T: float,
     if isinstance(activity_model, ActivityCoefficientDavies):
         return {
             "THERMO_ACTIVITY_MODEL": "DAVIES",
-            "THERMO_DH_A": float(activity_model.A_at(T)),
+            "THERMO_DH_A": _per_section([activity_model.A_at(T) for T in temperatures]),
         }
 
     if isinstance(activity_model, ActivityCoefficientDebyeHuckel):
-        A, B = activity_model._get_A_B(T)
+        A, B = zip(*(activity_model._get_A_B(T) for T in temperatures))
         return {
             "THERMO_ACTIVITY_MODEL": "DEBYE_HUECKEL",
-            "THERMO_DH_A": float(A),
-            "THERMO_DH_B": float(B),
+            "THERMO_DH_A": _per_section(A),
+            "THERMO_DH_B": _per_section(B),
             "THERMO_DH_A_ION": float(activity_model.a_ion),
         }
 
@@ -283,7 +309,7 @@ def _activity_fields(activity_model: ActivityCoefficientBase, T: float,
         # ε as an NCOMP x NCOMP matrix in component order, row by row.
         return {
             "THERMO_ACTIVITY_MODEL": "SIT",
-            "THERMO_DH_A": float(activity_model.A_at(T)),
+            "THERMO_DH_A": _per_section([activity_model.A_at(T) for T in temperatures]),
             "THERMO_SIT_BA": float(activity_model.Ba),
             "THERMO_SIT_EPSILON": _floats(activity_model.epsilon_matrix(species_names)),
         }

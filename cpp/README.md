@@ -52,8 +52,8 @@ Set `TYPE` to `THERMODYNAMIC_REACTION`, or `EXT_THERMODYNAMIC_REACTION` to drive
 |-------|-------|---------|---------|
 | `THERMO_STOICHIOMETRY` | `n_comp * n_reac` | see below | stoichiometric matrix of the liquid, row-major, one row per component |
 | `THERMO_STOICHIOMETRY_SOLID` | `n_bound * n_reac` | see below | stoichiometric matrix of the bound states, row-major, one row per bound state |
-| `THERMO_KFWD` | `n_reac` | required | forward rate constant |
-| `THERMO_KEQ` | `n_reac` | required | equilibrium constant, must be positive |
+| `THERMO_KFWD` | `n_reac` or `n_sec * n_reac` | required | forward rate constant |
+| `THERMO_KEQ` | `n_reac` or `n_sec * n_reac` | required | equilibrium constant, must be positive |
 | `THERMO_EXPONENTS_FWD` | `n_comp * n_reac` | elementary | forward activity exponents |
 | `THERMO_EXPONENTS_BWD` | `n_comp * n_reac` | elementary | backward activity exponents |
 | `THERMO_EXPONENTS_FWD_SOLID` | `n_bound * n_reac` | elementary | forward activity exponents of the bound states |
@@ -63,13 +63,13 @@ Set `TYPE` to `THERMODYNAMIC_REACTION`, or `EXT_THERMODYNAMIC_REACTION` to drive
 | `THERMO_CREF_SOLID` | `n_bound` | `1000` | reference concentration of the bound states [mol/m^3 solid], must be positive |
 | `THERMO_PHASE_RATIO` | scalar | required across the phases | liquid volume per solid volume, `beta` |
 | `THERMO_ACTIVITY_MODEL` | string | `IDEAL` | `IDEAL`, `DEBYE_HUECKEL`, `DAVIES` or `SIT` |
-| `THERMO_DH_A` | scalar | `0.509` | Debye-H체ckel `A` [L^0.5/mol^0.5] |
-| `THERMO_DH_B` | scalar | `3.28e9` | Debye-H체ckel `B` [1/m], `DEBYE_HUECKEL` only |
+| `THERMO_DH_A` | scalar or `n_sec` | `0.509` | Debye-H체ckel `A` [L^0.5/mol^0.5] |
+| `THERMO_DH_B` | scalar or `n_sec` | `3.28e9` | Debye-H체ckel `B` [1/m], `DEBYE_HUECKEL` only |
 | `THERMO_DH_A_ION` | scalar | `3.0e-10` | ion diameter [m], `DEBYE_HUECKEL` only |
 | `THERMO_SIT_EPSILON` | `n_comp * n_comp` | required with `SIT` | interaction coefficients `eps` [kg/mol], symmetric, row-major |
 | `THERMO_SIT_BA` | scalar | `1.5` | `B * a` of the SIT Debye-H체ckel term [kg^0.5/mol^0.5], `SIT` only |
 | `THERMO_IONIC_STRENGTH_BG` | scalar | `0` | background ionic strength [mol/m^3] |
-| `THERMO_TEMPERATURE` | scalar | `298.15` | operating temperature [K], reported only |
+| `THERMO_TEMPERATURE` | scalar or `n_sec` | `298.15` | operating temperature [K], reported only |
 | `IS_KINETIC` | `n_reac` | `1` | `0` makes the reaction a rapid-equilibrium constraint |
 
 The ionic strength used for the activity coefficients is the background value plus the
@@ -88,6 +88,8 @@ components, so the ions of a salt medium count only as components; a background 
 strength enters the Debye-H체ckel term alone.
 
 `n_bound` is the number of bound states of the particle type, all components together.
+`n_sec` is the number of sections of the simulation, for a temperature that changes
+between them; see [A temperature for each section](#a-temperature-for-each-section).
 
 With `IS_KINETIC = 0` the reaction becomes an algebraic constraint and the solver's
 conserved moiety reformulation takes over; `THERMO_KFWD` then cancels out of the constraint
@@ -111,8 +113,9 @@ switch: `SPATIAL_METHOD = "DG"` with `POLYDEG` and `NELEM` in the `discretizatio
 
 In the column, an `INIT_C` off equilibrium makes the integrator fail at `t = 0` with either
 discretisation, even with full consistent initialisation; the CSTR recovers from the same
-state. The feed is not affected and may be off equilibrium, since the column equilibrates
-what flows in. Compute `INIT_C` with `reactions.solve_equilibrium`, as
+state. A step in temperature puts the column off its new equilibrium in the same way. The
+feed is not affected and may be off equilibrium, since the column equilibrates what flows
+in. Compute `INIT_C` with `reactions.solve_equilibrium`, as
 [`examples/column_salt_gradient.py`](../examples/column_salt_gradient.py) does. That
 example runs with FV (100 cells) or, given `--method DG`, with DG (degree 4 on 20
 elements); both take about a second per activity model and differ by about 7e-5 in p[H].
@@ -218,6 +221,27 @@ The model logs a warning if `THERMO_TEMPERATURE` is more than 5 K away from 25 �
 `THERMO_DH_A` is left at its 25 째C default, since the Debye-H체ckel coefficient is itself
 temperature dependent.
 
+### A temperature for each section
+
+The residual does carry the index of the current section, so the temperature can change
+from one section to the next, as in a column run that steps it. `THERMO_KFWD` and
+`THERMO_KEQ` then hold one value per reaction in each section, section by section, and
+`THERMO_TEMPERATURE`, `THERMO_DH_A` and `THERMO_DH_B` one per section. Each of these fields
+either holds for every section or gives values for each, and those that give values for
+each have to agree on how many sections there are. The solver does not tell a reaction how
+many sections the simulation has, so values for too few are refused when the simulation
+reaches the first section they lack. `to_simulator_reaction(model, T=[T_0, T_1, ...])`
+writes them all, each section's at its own temperature.
+
+With rapid equilibrium the state is off the new equilibrium when the temperature steps. The
+CSTR's consistent initialisation moves it there as the section starts. A column's does not,
+and the integrator fails at the step, as it does at `t = 0` from an `INIT_C` off
+equilibrium. In a column, make the reactions a step shifts kinetic, with a large
+`THERMO_KFWD`, which relaxes onto the same equilibrium.
+
+`EXT_THERMODYNAMIC_REACTION` takes one value per reaction, since its external function
+already varies them over time.
+
 ## Implementation notes
 
 - Follows the structure of the solver's `MassActionLawReaction.cpp`: a codegen block
@@ -230,8 +254,9 @@ temperature dependent.
   `d ln(gamma_i) / d c_k = ln(10) * eps_ik / 1000` at fixed `I`.
   `tests/test_simulator_integration.py` checks it against the solver's own automatic
   differentiation on a monovalent and a higher-order multivalent reaction, with `SIT`
-  on a reaction whose product ions interact, and across the phases on an ion exchange with
-  `DAVIES` and with `SIT`.
+  on a reaction whose product ions interact, across the phases on an ion exchange with
+  `DAVIES` and with `SIT`, and, through the forward sensitivities that are solved with it,
+  across a temperature step.
 - The three phases share one implementation of the flux and its Jacobian, over the
   components followed by the bound states; a bound state differs only in having no charge
   and no interaction coefficients. The solver passes a reaction among bound states the
@@ -247,6 +272,10 @@ temperature dependent.
 - A parameter sensitivity names a row of `THERMO_STOICHIOMETRY_SOLID` by component and bound
   state. The model maps those to rows itself, since the solver's helper for it miscounts
   when a component has no bound states or more than one.
+- It names a value of `THERMO_KFWD` or `THERMO_KEQ` given for each section by reaction and
+  section, `SENS_REACTION` and `SENS_SECTION`. The parameter handler would count every value
+  as a reaction of its own, so the model registers these itself. The reactions of a unit's
+  own liquid are under particle type 0, `SENS_PARTYPE = 0`, where the solver puts them.
 
 ## License
 
