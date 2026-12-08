@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "thermodynamic-reactions"
-version = "0.1.1"
+version = "0.2.0"
 description = "Thermodynamically consistent reaction source terms for chromatography and reactor models"
 readme = "README.md"
 license = "GPL-3.0-or-later"
