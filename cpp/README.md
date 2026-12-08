@@ -21,17 +21,25 @@ two, as on an ion exchanger; see [Liquid, bound states or both](#liquid-bound-st
 SOLVER=/path/to/solver-checkout
 
 cp src/ThermodynamicReaction.cpp "$SOLVER/src/libcadet/model/reaction/"
-git -C "$SOLVER" apply "$PWD/register-thermodynamic-reaction.patch"
+git -C "$SOLVER" apply "$PWD/register-thermodynamic-reaction.patch" \
+    "$PWD/pass-external-functions-to-reactions.patch"
 
 cmake --build "$SOLVER/build" --target cadet-cli
 ```
 
-The patch makes the two registration edits the solver requires for any new reaction model:
+The first patch makes the two registration edits the solver requires for any new reaction model:
 
 | File | Change |
 |------|--------|
 | `src/libcadet/CMakeLists.txt` | adds the source to `LIBCADET_REACTIONMODEL_SOURCES` |
 | `src/libcadet/ReactionModelFactory.cpp` | declares and calls `registerThermodynamicReaction()` |
+
+The second fixes the solver for every `EXT_` reaction model, its own included. Its unit
+operations hand the external functions to their binding models but not to their reaction
+models, so an `EXT_` reaction finds none and crashes at its first evaluation. The patch
+gives the solver's `ReactionSystem` a `setExternalFunctions`, which each unit operation calls
+for the reactions of its own liquid and of each particle type. Everything but
+`EXT_THERMODYNAMIC_REACTION` runs without it.
 
 The paths, the build target and the binary name are the solver's own and cannot be renamed
 from this side.
@@ -94,6 +102,27 @@ between them; see [A temperature for each section](#a-temperature-for-each-secti
 With `IS_KINETIC = 0` the reaction becomes an algebraic constraint and the solver's
 conserved moiety reformulation takes over; `THERMO_KFWD` then cancels out of the constraint
 and any positive value gives the same answer.
+
+### External functions
+
+`EXT_THERMODYNAMIC_REACTION` takes `EXT_THERMO_KFWD` and `EXT_THERMO_KEQ` in place of
+`THERMO_KFWD` and `THERMO_KEQ`, one value per reaction, each with `_T`, `_TT` and `_TTT`
+coefficients of the same shape. The constants are cubic in the value `v` of an external
+function where and when the reaction is evaluated:
+
+```
+k_f = EXT_THERMO_KFWD + EXT_THERMO_KFWD_T * v + EXT_THERMO_KFWD_TT * v^2 + EXT_THERMO_KFWD_TTT * v^3
+```
+
+and `K` alike. `EXTFUN` gives the index of the function among the `source_XXX` groups under
+`/input/model/external`: one index for both constants, or one for `k_f` followed by one for
+`K`. Since the value is known only as the simulation runs, nothing checks that `K` stays
+positive. The solver needs the second patch above for this.
+
+The solver hands every model the external functions once before it has read them, and
+then logs, once for each constant, that index 0 "exceeds number of passed external
+functions (0), external dependence is ignored". Its own `EXT_` binding models log the same.
+The functions it reads next take effect all the same.
 
 ### Where rapid equilibrium works
 
