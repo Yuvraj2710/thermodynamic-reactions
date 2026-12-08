@@ -78,9 +78,12 @@ from .solver import ConvergenceError, simulate, solve_equilibrium
 from .analysis import (
     SweepResult,
     buffer_capacity,
+    equilibrium_pH,
     solve_equilibrium_sweep,
     speciation_fractions,
+    titration_curve,
 )
+from .fitting import FitResult, fit
 from .formulation import Solution
 from .simulator import to_simulator_reaction
 
@@ -110,8 +113,11 @@ __all__ = [
     "ReactionModel",
     # solver
     "solve_equilibrium", "simulate", "ConvergenceError",
-    # pH sweeps
+    # pH sweeps and titrations
     "speciation_fractions", "solve_equilibrium_sweep", "buffer_capacity", "SweepResult",
+    "equilibrium_pH", "titration_curve",
+    # fitting
+    "fit", "FitResult",
     # formulation
     "Solution",
     # solver bridge

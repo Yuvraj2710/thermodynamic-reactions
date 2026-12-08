@@ -257,6 +257,73 @@ both phosphate standards below come out 0.08 to 0.09 too low with Davies, where 
 them they are 0.013 and 0.005 too high. A pair can still be added like any other
 reaction, such as `"Na+ + HPO4-2 <-> NaHPO4-"` with its species as a component.
 
+## Fitting to measurements
+
+`fit` finds the values that bring a model closest to measurements, by least squares. It
+takes a function of those values, by name, that predicts each measurement: the function
+builds the model from them and runs the solvers on it. Here the second pKa of phosphate
+and its reaction enthalpy are fitted to the certified pH of the NIST phosphate standard
+SRM 186g, 0.025 mol/kg each of KH2PO4 and Na2HPO4, from 5 to 50 °C:
+
+```python
+import numpy as np
+
+standard = {"H2PO4-": 25.0, "K+": 25.0, "HPO4-2": 25.0, "Na+": 50.0}
+t = np.array([5.0, 10, 15, 20, 25, 30, 35, 37, 40, 45, 50])
+certified = [6.9515, 6.9229, 6.8989, 6.8796, 6.8640, 6.8526, 6.8435, 6.8408, 6.8372,
+             6.8346, 6.8331]
+
+
+def standard_pH(pKa2, dH2):
+    first, _, third = common.phosphate_equilibria()
+    second = rx.ThermodynamicReaction(
+        "H2PO4- <-> HPO4-2 + H+", mode="equil",
+        equilibrium_constant=rx.pKa(pKa2, dH=1e3 * dH2, dCp=-230.0),
+    )
+    model = rx.ReactionModel(
+        components=[common.phosphate, common.H_plus, common.OH_minus, common.water,
+                    rx.Component("Na+", charge=+1), rx.Component("K+", charge=+1)],
+        reactions=[first, second, third, common.autoionization()],
+        activity_coefficient=rx.ActivityCoefficientDavies(),
+    )
+    return [rx.equilibrium_pH(model, standard, T=273.15 + ti) for ti in t]
+
+
+result = rx.fit(standard_pH, certified, initial={"pKa2": 7.198, "dH2": 3.6})
+pKa2, dH2 = result.values["pKa2"], result.values["dH2"]
+errors = result.standard_errors
+print(f"pKa2 = {pKa2:.4f} ± {errors['pKa2']:.4f}")       # pKa2 = 7.1850 ± 0.0002
+print(f"dH2 = {dH2:.2f} ± {errors['dH2']:.2f} kJ/mol")   # dH2 = 3.78 ± 0.02 kJ/mol
+print(f"{np.abs(result.residuals).max():.4f}")           # 0.0013
+```
+
+With Goldberg's 7.198 and 3.6 kJ/mol the model is 0.011 to 0.017 above the standard, and
+the fitted values bring it within 0.0013 at every temperature. The enthalpy lands within
+0.2 kJ/mol of Goldberg's, but the pKa 0.013 below it: at an ionic strength of 0.1 mol/kg
+it takes up the error of the Davies model, so a constant fitted this way belongs with the
+activity model it was fitted with. The 1:3.5 standard, with 3.5 times as much HPO4-2 as
+H2PO4-, gives 7.193.
+
+The fit takes its derivatives from central differences, with steps relative to
+max(1, |value|). That is why the enthalpy is in kJ/mol: give each value in units that
+make it of order one, and a constant that spans decades through its logarithm, a pKa
+rather than K, log10 k rather than k. A step that makes a solve fail is taken back and a
+shorter one tried, and `bounds` keep the values where the model can be solved.
+
+The standard errors and `result.covariance` come from the Jacobian at the best fit. With
+`sigma`, the standard uncertainty of the measurements, they follow from it; without it,
+as here, the scatter about the fit stands in for it, 0.0006 rms. Neither covers an error
+that every measurement shares, such as the certificate's ±0.010. A value that the
+measurements cannot fix, such as an enthalpy from a single temperature, comes out with an
+enormous or infinite error.
+
+`titration_curve` gives the pH of a sample after each addition of titrant, diluting it as
+the titrant comes in, so a measured titration is fitted the same way. For 25 mL of 10 mM
+acetic acid titrated with 0.1 M sodium hydroxide, it is
+`rx.titration_curve(model, {"HAc": 10.0}, {"Na+": 100.0, "OH-": 100.0}, volumes, 25.0)`.
+A time course from `simulate` fits rate constants, such as an Arrhenius `k_f` from runs
+at several temperatures, through log10 of its value at 25 °C and `Ea` in kJ/mol.
+
 ## Running it inside a column simulation
 
 `to_simulator_reaction` resolves the temperature dependence and emits the configuration
@@ -415,7 +482,8 @@ certificate's ±0.010 throughout.
 | `solver` | `solve_equilibrium`, `simulate` with scipy's integrators or SUNDIALS IDA (`method="ida"`) |
 | `formulation` | `Solution`, turning a buffer recipe into initial and prescribed concentrations |
 | `common` | buffer systems with published thermodynamic data, and SIT coefficients for their ions in sodium and potassium chloride |
-| `analysis` | `speciation_fractions`, `solve_equilibrium_sweep` (proton activity held at 10^-pH), `buffer_capacity` per component |
+| `analysis` | `speciation_fractions`, `solve_equilibrium_sweep` (proton activity held at 10^-pH), `buffer_capacity` per component, `equilibrium_pH`, `titration_curve` |
+| `fitting` | `fit`, least squares of named values against measurements, with their standard errors and covariance in a `FitResult` |
 | `plots` | `setup_figure` and a colour-blind-safe `COLORS` palette; needs matplotlib, from the `plots` extra |
 | `simulator` | `to_simulator_reaction` |
 
@@ -432,7 +500,7 @@ reactions are added.
 
 ## Validation
 
-474 tests, including the reference cases:
+499 tests, including the reference cases:
 
 - `K = 4` with 1000 mol/m³ of A gives exactly 200/800
 - Davies `gamma(H+)` at `I = 150 mM`, 25 °C is 0.7600
@@ -451,6 +519,10 @@ reactions are added.
 - at 25 °C the NIST phosphate and Tris standards and potassium dihydrogen citrate come out
   within 0.02 of their certified pH; from 0 to 50 °C Tris falls by 1.399 against its
   standard's 1.401, and from 5 to 50 °C phosphate falls by 0.112 against 0.118
+- `titration_curve` gives the exact curve of a weak acid titrated with a strong base, the
+  sample diluted as the base comes in, to 1e-9 mL. `fit` recovers the pKa from it, and an
+  Arrhenius `k_f` and `Ea` from time courses at three temperatures through `simulate`, with
+  the standard errors and covariance of the exact Jacobian to 1e-6 and 1e-5
 - kinetic trajectories relax onto the independently solved equilibrium
 - conserved moieties from the null space match the expected mass balances
 - the analytic `ReactionModel.jacobian` matches finite differences of the residual to
