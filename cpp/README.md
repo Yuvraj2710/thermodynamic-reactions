@@ -22,7 +22,8 @@ SOLVER=/path/to/solver-checkout
 
 cp src/ThermodynamicReaction.cpp "$SOLVER/src/libcadet/model/reaction/"
 git -C "$SOLVER" apply "$PWD/register-thermodynamic-reaction.patch" \
-    "$PWD/pass-external-functions-to-reactions.patch"
+    "$PWD/pass-external-functions-to-reactions.patch" \
+    "$PWD/initialize-solid-phase-residual.patch"
 
 cmake --build "$SOLVER/build" --target cadet-cli
 ```
@@ -40,6 +41,15 @@ models, so an `EXT_` reaction finds none and crashes at its first evaluation. Th
 gives the solver's `ReactionSystem` a `setExternalFunctions`, which each unit operation calls
 for the reactions of its own liquid and of each particle type. Everything but
 `EXT_THERMODYNAMIC_REACTION` runs without it.
+
+The third fixes the solver's particle kernel for every reaction among bound states, its
+own `MASS_ACTION_LAW` included. The kernel leaves it to the binding model to set the
+residual of the bound states, but `NONE`, the binding model of bound states that only a
+reaction moves, leaves it as it was. The reaction then adds to what the last evaluation
+left there, derivatives by the parameters included. The solution comes out right, but a
+parameter sensitivity of the reaction in a column with pores comes out twice the true
+value with automatic differentiation and orders of magnitude off with the analytic
+Jacobian. The patch sets that residual to zero before the binding model's turn.
 
 The paths, the build target and the binary name are the solver's own and cannot be renamed
 from this side.
