@@ -500,7 +500,7 @@ reactions are added.
 
 ## Validation
 
-504 tests, including the reference cases:
+508 tests, including the reference cases:
 
 - `K = 4` with 1000 mol/m³ of A gives exactly 200/800
 - Davies `gamma(H+)` at `I = 150 mM`, 25 °C is 0.7600

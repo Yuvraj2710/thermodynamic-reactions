@@ -1,0 +1,15 @@
+diff --git a/src/libcadet/model/parts/BindingCellKernel.hpp b/src/libcadet/model/parts/BindingCellKernel.hpp
+index 9f4c6540..f55b109c 100644
+--- a/src/libcadet/model/parts/BindingCellKernel.hpp
++++ b/src/libcadet/model/parts/BindingCellKernel.hpp
+@@ -133,7 +133,10 @@ namespace cell
+ 
+ 		// Binding
+ 		if (wantRes)
++		{
++			std::fill_n(res, params.nTotalBound, ResidualType(0.0));
+ 			bindingFlux(t, secIdx, colPos, y, res, params, buffer, typename ParamSens<ParamType>::enabled());
++		}
+ 
+ 		if (wantJac)
+ 		{

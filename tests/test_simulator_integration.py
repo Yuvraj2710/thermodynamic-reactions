@@ -985,3 +985,60 @@ def test_the_external_variant_at_a_constant_value_runs_as_the_plain_model(where)
     for p, e in zip(plain, external):
         assert np.max(np.abs(p)) > 0.1
         np.testing.assert_allclose(e, p, rtol=0.0, atol=1e-12)
+
+
+# ── sensitivities of reactions among bound states ─────────────
+
+def _column_with_resin(reaction, analytic_jacobian):
+    """The column with pores, whose particles hold one bound state of each component and
+    no binding model, so that the reaction among them alone moves them."""
+    config = _column_with_pores(None, "FV")
+    unit = config["model"]["unit_001"]
+    del unit["NREAC_LIQUID"], unit["liquid_reaction_000"]
+    unit["USE_ANALYTIC_JACOBIAN"] = analytic_jacobian
+    unit["discretization"]["USE_ANALYTIC_JACOBIAN"] = analytic_jacobian
+    particle = unit["particle_type_000"]
+    del particle["NREAC_LIQUID"], particle["liquid_reaction_000"]
+    particle.update(NBOUND=[1, 1], INIT_CS=[2.0, 0.5], NREAC_SOLID=1, solid_reaction_000=reaction)
+    config["return"]["unit_001"].update(WRITE_SOLUTION_SOLID=1, WRITE_SENS_SOLID=1)
+    return config
+
+
+def _b1_to_b2(name, kfwd):
+    """B1 <-> B2 between the two bound states, with the forward rate constant kfwd under
+    name: THERMO_KFWD of this model or MAL_KFWD of the solver's mass action law."""
+    if name == "MAL_KFWD":
+        return {"TYPE": "MASS_ACTION_LAW", "MAL_KFWD": [kfwd], "MAL_KBWD": [0.02],
+                "MAL_STOICHIOMETRY": [-1.0, 1.0]}
+    model = rx.ReactionModel([rx.Component("B1"), rx.Component("B2")], [rx.ThermodynamicReaction(
+        "B1 <-> B2", mode="kinetic", equilibrium_constant=rx.EquilibriumConstant(2.5),
+        rate_constant=rx.RateConstantFixed(kfwd))])
+    return rx.to_simulator_reaction(model, bound=["B1", "B2"])
+
+
+@pytest.mark.parametrize("name, kfwd", [("THERMO_KFWD", 50.0), ("MAL_KFWD", 0.05)],
+                         ids=["this model", "the solver's mass action law"])
+@pytest.mark.parametrize("analytic_jacobian", [1, 0], ids=["analytic Jacobian", "AD Jacobian"])
+def test_a_sensitivity_of_a_reaction_among_bound_states_agrees_with_a_central_difference(
+        name, kfwd, analytic_jacobian):
+    # Without a binding model nothing set the residual of the bound states before the
+    # reaction added to it, so its derivative by the parameter kept what the previous
+    # evaluation had left: twice the true sensitivity with the AD Jacobian, orders of
+    # magnitude off with the analytic one.
+    def column(kfwd):
+        return _column_with_resin(_b1_to_b2(name, kfwd), analytic_jacobian)
+
+    config = column(kfwd)
+    config["sensitivity"] = {"NSENS": 1, "SENS_METHOD": "ad1", "param_000": {
+        "SENS_UNIT": [1], "SENS_NAME": name, "SENS_COMP": [-1], "SENS_PARTYPE": [0],
+        "SENS_BOUNDPHASE": [-1], "SENS_REACTION": [0], "SENS_SECTION": [-1],
+        "SENS_ABSTOL": [1e-10], "SENS_FACTOR": [1.0]}}
+    sensitivity = run_simulation(config, output="/output/sensitivity/param_000/unit_001/SENS_SOLID")
+    h = 1e-4 * kfwd
+    up, down = (run_simulation(column(kfwd + step), output="unit_001/SOLUTION_SOLID")
+                for step in (h, -h))
+    reference = (up - down) / (2.0 * h)
+
+    scale = np.max(np.abs(reference))
+    assert scale > 1e-3
+    np.testing.assert_allclose(sensitivity, reference, rtol=0.0, atol=1e-6 * scale)
