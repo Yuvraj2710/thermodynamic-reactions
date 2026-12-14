@@ -1,0 +1,8 @@
+# Streamlit reads this from the folder it runs in: the root of the repository, both
+# locally and on Streamlit Community Cloud.
+
+[theme]
+primaryColor = "#257de0"
+
+[browser]
+gatherUsageStats = false

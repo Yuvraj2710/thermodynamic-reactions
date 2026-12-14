@@ -167,4 +167,23 @@ jobs:
       - name: Install pyflakes
         run: python -m pip install pyflakes
       - name: Run pyflakes
-        run: python -m pyflakes reactions tests examples
+        run: python -m pyflakes reactions tests examples app
+
+  app:
+    name: Documentation app
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: app/requirements.txt
+      - name: Install the app's requirements
+        # Not the package: the app imports it from the checkout, as it does when deployed.
+        run: python -m pip install -r app/requirements.txt pytest
+      - name: Check that Streamlit and pdoc load
+        # The app's tests skip themselves without them, which here would hide a broken install.
+        run: python -c "import streamlit, pdoc"
+      - name: Run the app's tests
+        run: python -m pytest -rs tests/test_app.py tests/test_app_content.py
