@@ -28,13 +28,8 @@ docstrings. The [documentation app][app-site] has the same reference, searchable
 out the equations behind a reaction setup you pick: the balances, the rate law, the
 activities and the temperature dependence. A symbol table names the argument that gives
 each symbol, and the page downloads as LaTeX, and as a script that builds the model. It
-runs in the browser, where the first visit takes a while as Python loads, and also with
-Streamlit from a clone of the repository:
-
-```sh
-pip install -r app/requirements.txt
-streamlit run app/streamlit_app.py
-```
+runs in the browser, where the first visit takes a while as Python loads, and has
+[a repository of its own][app], which tests it against main every day.
 
 ## Install
 
@@ -497,8 +492,7 @@ certificate's ±0.010 throughout.
 | `plots` | `setup_figure` and a colour-blind-safe `COLORS` palette; needs matplotlib, from the `plots` extra |
 | `simulator` | `to_simulator_reaction` |
 
-The C++ reaction model and the patches that build it into the solver live in [`cpp/`][cpp],
-and the documentation app in [`app/`][app].
+The C++ reaction model and the patches that build it into the solver live in [`cpp/`][cpp].
 
 Concentrations are in mol/m³ throughout, matching the solver. Solutes use the Henry
 convention with `c_ref = 1000 mol/m³`; solvents use the Raoult convention with `c_ref` from
@@ -511,7 +505,7 @@ reactions are added.
 
 ## Validation
 
-563 tests, including the reference cases:
+508 tests, including the reference cases:
 
 - `K = 4` with 1000 mol/m³ of A gives exactly 200/800
 - Davies `gamma(H+)` at `I = 150 mM`, 25 °C is 0.7600
@@ -559,17 +553,14 @@ reactions are added.
   ionic strength to 1e-4, and the insulated batch heats by `ΔH·c / ρCp` as it converts
 
 CI runs the suite and pyflakes on every pull request: on Linux for Python 3.10 to 3.15,
-and on macOS with SUNDIALS from Homebrew so that the IDA tests run too. A job of its own
-installs the documentation app and drives its pages through Streamlit's testing API, and
-the suite checks every setup the app offers, running its scripts. Every test job
+and on macOS with SUNDIALS from Homebrew so that the IDA tests run too. Every test job
 measures the branch coverage of the package and reports it to Codecov, which merges them
 and posts the coverage of the lines each change touches. A last job combines the same
 data and posts the coverage of the whole package, and its change against main, as the
 `coverage/project` status, counted as Codecov counts it. The integration tests need the
 built solver, so they run locally only. Publishing a GitHub release builds the package,
 checks it and uploads it to PyPI, and every push to main rebuilds the API reference from
-the docstrings, and the documentation app as a site that runs in the browser, and
-publishes both.
+the docstrings and publishes it.
 
 The C++ model is checked separately against the solver's own machinery: bit-identical to
 its `MASS_ACTION_LAW` model in the ideal limit with `c_ref = 1`, analytic Jacobian matching
@@ -603,8 +594,8 @@ a GPL v3 solver and keeps that project's copyright header, as
 
 <!-- Absolute links, so that they also work on PyPI, which shows this file on its own. -->
 [api-docs]: https://yuvraj2710.github.io/thermodynamic-reactions/
-[app]: https://github.com/Yuvraj2710/thermodynamic-reactions/tree/main/app
-[app-site]: https://yuvraj2710.github.io/thermodynamic-reactions/app/
+[app]: https://github.com/Yuvraj2710/thermodynamic-reactions-app
+[app-site]: https://yuvraj2710.github.io/thermodynamic-reactions-app/
 [cpp]: https://github.com/Yuvraj2710/thermodynamic-reactions/tree/main/cpp
 [cpp-readme]: https://github.com/Yuvraj2710/thermodynamic-reactions/blob/main/cpp/README.md
 [examples]: https://github.com/Yuvraj2710/thermodynamic-reactions/tree/main/examples

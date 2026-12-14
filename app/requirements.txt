@@ -1,6 +1,0 @@
-# What the documentation app needs. It imports the package from this checkout, so the
-# package's own dependencies are here too.
-numpy>=1.24
-scipy>=1.10
-streamlit>=1.40
-pdoc>=16,<17

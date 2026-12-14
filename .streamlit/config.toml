@@ -1,9 +1,0 @@
-# Streamlit reads this from the folder it runs in: the root of the repository, both
-# locally and on Streamlit Community Cloud. app/build_site.py hands the same settings
-# to the app on GitHub Pages.
-
-[theme]
-primaryColor = "#257de0"
-
-[browser]
-gatherUsageStats = false
