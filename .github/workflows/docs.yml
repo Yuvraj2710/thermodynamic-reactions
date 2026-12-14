@@ -1,8 +1,7 @@
 name: Docs
 
-# Builds the API reference from the docstrings with pdoc, and the documentation app
-# as a static site that runs in the browser, in app/ of the same site. A pull request
-# builds both as a check; a push to main also publishes them to GitHub Pages.
+# Builds the API reference from the docstrings with pdoc. A pull request builds it
+# as a check; a push to main also publishes it to GitHub Pages.
 
 on:
   push:
@@ -38,9 +37,6 @@ jobs:
             --footer-text "thermodynamic-reactions $version" \
             --edit-url "reactions=https://github.com/${{ github.repository }}/blob/main/reactions/" \
             --output-directory site
-
-      - name: Build the documentation app
-        run: python app/build_site.py site/app
 
       - uses: actions/upload-pages-artifact@v5
         if: github.event_name != 'pull_request'
