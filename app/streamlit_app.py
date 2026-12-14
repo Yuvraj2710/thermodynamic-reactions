@@ -4,7 +4,9 @@
     streamlit run app/streamlit_app.py
 
 It documents the package in this checkout, whose folder it puts first on the path,
-so it needs no install of the package itself.
+so it needs no install of the package itself. app/build_site.py builds it into a site
+that runs in the browser, which GitHub Pages serves at
+https://yuvraj2710.github.io/thermodynamic-reactions/app/.
 """
 
 import sys

@@ -24,10 +24,11 @@ which is what makes an apparent pKa shift with the salt gradient instead of stay
 infinite-dilution value.
 
 The [API reference][api-docs] documents every class and function, built from the
-docstrings. The [documentation app][app] has the same reference, searchable, and sets out
-the equations behind a reaction setup you pick: the balances, the rate law, the activities
-and the temperature dependence. A symbol table names the argument that gives each symbol,
-and the page downloads as LaTeX, and as a script that builds the model. It runs with
+docstrings. The [documentation app][app-site] has the same reference, searchable, and sets
+out the equations behind a reaction setup you pick: the balances, the rate law, the
+activities and the temperature dependence. A symbol table names the argument that gives
+each symbol, and the page downloads as LaTeX, and as a script that builds the model. It
+runs in the browser, where the first visit takes a while as Python loads, and also with
 Streamlit from a clone of the repository:
 
 ```sh
@@ -510,7 +511,7 @@ reactions are added.
 
 ## Validation
 
-557 tests, including the reference cases:
+563 tests, including the reference cases:
 
 - `K = 4` with 1000 mol/m³ of A gives exactly 200/800
 - Davies `gamma(H+)` at `I = 150 mM`, 25 °C is 0.7600
@@ -567,7 +568,8 @@ data and posts the coverage of the whole package, and its change against main, a
 `coverage/project` status, counted as Codecov counts it. The integration tests need the
 built solver, so they run locally only. Publishing a GitHub release builds the package,
 checks it and uploads it to PyPI, and every push to main rebuilds the API reference from
-the docstrings and publishes it.
+the docstrings, and the documentation app as a site that runs in the browser, and
+publishes both.
 
 The C++ model is checked separately against the solver's own machinery: bit-identical to
 its `MASS_ACTION_LAW` model in the ideal limit with `c_ref = 1`, analytic Jacobian matching
@@ -602,6 +604,7 @@ a GPL v3 solver and keeps that project's copyright header, as
 <!-- Absolute links, so that they also work on PyPI, which shows this file on its own. -->
 [api-docs]: https://yuvraj2710.github.io/thermodynamic-reactions/
 [app]: https://github.com/Yuvraj2710/thermodynamic-reactions/tree/main/app
+[app-site]: https://yuvraj2710.github.io/thermodynamic-reactions/app/
 [cpp]: https://github.com/Yuvraj2710/thermodynamic-reactions/tree/main/cpp
 [cpp-readme]: https://github.com/Yuvraj2710/thermodynamic-reactions/blob/main/cpp/README.md
 [examples]: https://github.com/Yuvraj2710/thermodynamic-reactions/tree/main/examples
