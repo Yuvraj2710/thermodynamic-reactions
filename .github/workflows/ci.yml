@@ -186,4 +186,4 @@ jobs:
         # The app's tests skip themselves without them, which here would hide a broken install.
         run: python -c "import streamlit, pdoc"
       - name: Run the app's tests
-        run: python -m pytest -rs tests/test_app.py tests/test_app_content.py
+        run: python -m pytest -rs tests/test_app.py tests/test_app_content.py tests/test_app_site.py
