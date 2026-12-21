@@ -24,7 +24,8 @@ cp src/ThermodynamicReaction.cpp "$SOLVER/src/libcadet/model/reaction/"
 git -C "$SOLVER" apply "$PWD/register-thermodynamic-reaction.patch" \
     "$PWD/pass-external-functions-to-reactions.patch" \
     "$PWD/initialize-solid-phase-residual.patch" \
-    "$PWD/bound-state-parameter-ids.patch"
+    "$PWD/bound-state-parameter-ids.patch" \
+    "$PWD/solid-reaction-group-sizes.patch"
 
 cmake --build "$SOLVER/build" --target cadet-cli
 ```
@@ -64,6 +65,17 @@ it belongs to. The solver's helper for it takes the wrong component for every bo
 but the first of its component, and for the first one of a component right after one
 without bound states, so a sensitivity to such a row is refused as an unknown parameter.
 This model maps those rows itself and runs the same without it.
+
+The fifth fixes the solver's `MASS_ACTION_LAW` and `MICHAELIS_MENTEN` in a
+`solid_reaction_XXX` group, where its documentation gives them a row for each bound
+state. They sized their matrices and their parameters per component by `NCOMP` instead,
+so they were configured only where a particle type had as many bound states as
+components, and refused anywhere else. The patch has the solver's `ReactionSystem` tell
+each reaction model whether it sits in a solid group, before the model sizes itself, and
+the two take a row for each bound state there. A sensitivity names a row of
+`MAL_STOICHIOMETRY` there by its component and bound state, and a row of
+`MICHAELIS_MENTEN`'s by its index among the bound states. This model reads
+`THERMO_STOICHIOMETRY_SOLID` and runs the same without it.
 
 The paths, the build target and the binary name are the solver's own and cannot be renamed
 from this side.
@@ -320,8 +332,9 @@ already varies them over time.
   and no interaction coefficients. The solver passes a reaction among bound states the
   bound states alone, and a reaction across the phases the liquid and the bound states
   separately, each with its own residual and Jacobian rows.
-- The solver does not tell a reaction which group it sits in, and ignores what its residual
-  returns. Each group calls the model in its own way, though: a liquid group calls the flux
+- The solver does not tell a reaction which group it sits in, other than through the fifth
+  patch above, which this model does not rely on, and ignores what its residual returns.
+  Each group calls the model in its own way, though: a liquid group calls the flux
   methods with the components, a solid group calls them with the bound states, and a
   cross-phase group calls the combined methods. The model checks each call against its
   stoichiometries and throws on a mismatch. Since the simulator evaluates the residual
