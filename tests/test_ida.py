@@ -146,11 +146,14 @@ def test_dependent_equilibria_around_a_cycle():
 
 
 @needs_ida
-def test_inconsistent_cycle_raises():
-    model = rx.ReactionModel([A, B, C], [
-        equil("A <-> B", 2.0), equil("B <-> C", 3.0), equil("C <-> A", 5.0)])
+def test_equilibria_at_odds_through_a_held_species_raise():
+    # The two agree only where a(H+) = 1e-3 / 2, so with H+ held at 1e-3 no
+    # start has both at rest.
+    model = rx.ReactionModel([A, B, rx.Component("H+", charge=+1)], [
+        equil("A <-> B + H+", 1e-3), equil("A <-> B", 2.0)])
     with pytest.raises(rx.ConvergenceError):
-        rx.simulate(model, c0={"A": 1.0}, t_span=(0.0, 10.0), method="ida")
+        rx.simulate(model, c0={"A": 1.0, "H+": 1.0}, t_span=(0.0, 10.0),
+                    prescribed={"H+": 1.0}, method="ida")
 
 
 @needs_ida

@@ -1,8 +1,15 @@
+import re
+
 import numpy as np
 import pytest
 
 from reactions.core import Component
-from reactions.equilibrium import EquilibriumConstant, EquilibriumConstantVantHoff
+from reactions.equilibrium import (
+    EquilibriumConstant,
+    EquilibriumConstantCustom,
+    EquilibriumConstantVantHoff,
+    EquilibriumConstantVantHoffCp,
+)
 from reactions.rate_constants import RateConstantArrhenius, RateConstantFixed
 from reactions.rate_laws import CustomRate, HillRate, MichaelisMenten
 from reactions.reactions import (
@@ -90,6 +97,94 @@ def test_thermodynamic_consistency_holds_across_temperatures(ab_components):
         state = model.make_state({"A": c_A, "B": c_B}, T=T)
         aux = model.make_aux(state)
         assert rxn.flux(state, aux, T) == pytest.approx(0.0, abs=1e-9)
+
+
+ABC = [Component("A"), Component("B"), Component("C")]
+
+
+def _equil(stoichiometry, K):
+    return ThermodynamicReaction(stoichiometry, mode="equil", equilibrium_constant=K)
+
+
+def _kinetic(stoichiometry, K, kf=1.0):
+    return ThermodynamicReaction(stoichiometry, mode="kinetic", equilibrium_constant=K,
+                                 rate_constant=RateConstantFixed(kf))
+
+
+@pytest.mark.parametrize("components, reactions, message", [
+    # 2 · 3 · 1 = 6 around A -> B -> C -> A, so the reactions would turn the cycle
+    # for ever and no equilibrium exists.
+    (ABC, [_kinetic("A <-> B", EquilibriumConstant(2.0)),
+           _kinetic("B <-> C", EquilibriumConstant(3.0)),
+           _kinetic("C <-> A", EquilibriumConstant(1.0))],
+     "'C <-> A' is -'A <-> B' - 'B <-> C', so its equilibrium constant follows: "
+     "K = 0.166666666667 at 298.15 K, but it is 1."),
+    # Two pathways of one reaction, such as with and without a catalyst, may
+    # differ in k_f but not in K.
+    (ABC[:2], [_kinetic("A <-> B", EquilibriumConstant(2.0)),
+               _kinetic("A <-> B", EquilibriumConstant(2.5), kf=10.0)],
+     "'A <-> B' is 'A <-> B', so its equilibrium constant follows: "
+     "K = 2 at 298.15 K, but it is 2.5."),
+    # A reaction that changes nothing combines none of the others, and has K = 1.
+    (ABC[:1], [_kinetic("A <-> A", EquilibriumConstant(2.0))],
+     "'A <-> A' changes no amount, so its equilibrium constant follows: "
+     "K = 1 at 298.15 K, but it is 2."),
+], ids=["cycle", "two pathways", "no change"])
+def test_dependent_reactions_whose_constants_disagree_are_refused(components, reactions, message):
+    with pytest.raises(ValueError, match=re.escape(message)):
+        ReactionModel(components, reactions)
+
+
+def test_reaction_enthalpies_around_a_cycle_have_to_add_up():
+    # Hess's law. The constants agree at 298.15 K, but the enthalpy of A <-> C is
+    # 2 kJ/mol off the sum, so they would part as soon as the temperature moved.
+    with pytest.raises(ValueError, match=re.escape(
+            "so its reaction enthalpy follows: ΔrH = 15000 J/mol at 298.15 K, "
+            "but it is 17000 J/mol.")):
+        ReactionModel(ABC, [
+            _equil("A <-> B", EquilibriumConstantVantHoff(-10e3, -20.0)),
+            _equil("B <-> C", EquilibriumConstantVantHoff(25e3, 70.0)),
+            _equil("A <-> C", EquilibriumConstantVantHoff(17e3, 50.0 + 2e3 / 298.15))])
+
+
+def test_reaction_heat_capacities_around_a_cycle_have_to_add_up():
+    # Constants and enthalpies agree at 298.15 K, but would part further away.
+    with pytest.raises(ValueError, match=re.escape(
+            "so its reaction heat capacity follows: ΔrCp = 30 J/(mol·K) at 298.15 K, "
+            "but it is 40 J/(mol·K).")):
+        ReactionModel(ABC, [
+            _equil("A <-> B", EquilibriumConstantVantHoffCp(-10e3, -20.0, 50.0)),
+            _equil("B <-> C", EquilibriumConstantVantHoffCp(25e3, 70.0, -20.0)),
+            _equil("A <-> C", EquilibriumConstantVantHoffCp(15e3, 50.0, 40.0))])
+
+
+_K_AB = EquilibriumConstantVantHoffCp(-10e3, -20.0, 50.0)
+_K_BC = EquilibriumConstantVantHoffCp(25e3, 70.0, -20.0)
+
+
+@pytest.mark.parametrize("components, reactions", [
+    (ABC, [_equil("A <-> B", EquilibriumConstant(2.0)), _equil("B <-> C", EquilibriumConstant(3.0)),
+           _equil("C <-> A", EquilibriumConstant(1.0 / 6.0))]),
+    (ABC, [_equil("A <-> B", EquilibriumConstantVantHoff(-10e3, -20.0)),
+           _equil("B <-> C", EquilibriumConstantVantHoff(25e3, 70.0)),
+           _equil("A <-> C", EquilibriumConstantVantHoff(15e3, 50.0))]),
+    (ABC, [_equil("A <-> B", _K_AB), _equil("B <-> C", _K_BC),
+           _equil("A <-> C", EquilibriumConstantVantHoffCp(15e3, 50.0, 30.0))]),
+    # Its enthalpy and heat capacity come from differences of K(T), and still agree.
+    (ABC, [_equil("A <-> B", _K_AB), _equil("B <-> C", _K_BC),
+           _equil("C <-> A", EquilibriumConstantCustom(lambda T: 1.0 / (_K_AB.K(T) * _K_BC.K(T))))]),
+    (ABC, [_equil("2 A <-> B", EquilibriumConstant(4.0)), _equil("B <-> 2 C", EquilibriumConstant(9.0)),
+           _equil("A <-> C", EquilibriumConstant(6.0))]),
+    (ABC[:2], [_kinetic("A <-> B", EquilibriumConstant(2.0)),
+               _kinetic("A <-> B", EquilibriumConstant(2.0), kf=10.0),
+               _kinetic("B <-> A", EquilibriumConstant(0.5))]),
+    # k_f and k_r of a mass-action reaction are independent by design.
+    (ABC, [MassActionReaction("A <-> B", kf=2.0, kr=1.0), MassActionReaction("B <-> C", kf=3.0, kr=1.0),
+           MassActionReaction("C <-> A", kf=1.0, kr=1.0)]),
+], ids=["fixed", "van 't Hoff", "heat capacity", "custom", "multiples", "pathways",
+        "mass action"])
+def test_reactions_that_agree_around_a_cycle_are_accepted(components, reactions):
+    ReactionModel(components, reactions)
 
 
 def test_kinetic_mode_requires_rate_constant():
