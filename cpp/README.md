@@ -55,10 +55,13 @@ The third fixes the solver's particle kernel for every reaction among bound stat
 own `MASS_ACTION_LAW` included. The kernel leaves it to the binding model to set the
 residual of the bound states, but `NONE`, the binding model of bound states that only a
 reaction moves, leaves it as it was. The reaction then adds to what the last evaluation
-left there, derivatives by the parameters included. The solution comes out right, but a
-parameter sensitivity of the reaction in a column with pores comes out twice the true
-value with automatic differentiation and orders of magnitude off with the analytic
-Jacobian. The patch sets that residual to zero before the binding model's turn.
+left there, derivatives by the parameters included. A parameter sensitivity of the
+reaction in a column with pores comes out twice the true value with automatic
+differentiation and orders of magnitude off with the analytic Jacobian. With the analytic
+Jacobian in a `COLUMN` with FV and the arrow-head optimisation on, the default for FV, a
+run also takes several times as long as with automatic differentiation, and ends about the
+integration tolerances away from it. The patch sets that residual to zero before the
+binding model's turn.
 
 The fourth fixes the solver's `MASS_ACTION_LAW_CROSS_PHASE`, which names a row of its
 bound-state matrices, such as `MAL_STOICHIOMETRY_SOLID`, by the component and bound state
@@ -297,11 +300,6 @@ particle["cross_phase_reaction_000"] = {
 `THERMO_CREF_SOLID` is `beta * 1000` here because the Python model this came from holds the
 sites per liquid volume; `to_simulator_reaction(model, bound=["RNa", "R2Ca"],
 phase_ratio=3.0)` writes the group from it.
-
-In a `COLUMN` with FV and the arrow-head optimisation on, the default for FV, any
-reaction of bound states, the solver's own `MASS_ACTION_LAW` included, makes a run several
-times slower with the analytic Jacobian than with automatic differentiation. With
-`FV_ARROW_HEAD_OPTIMIZATION = 0` both take the same time.
 
 ## Temperature
 

@@ -1184,6 +1184,22 @@ def test_a_sensitivity_of_a_reaction_among_bound_states_agrees_with_a_central_di
     np.testing.assert_allclose(sensitivity, reference, rtol=0.0, atol=1e-6 * scale)
 
 
+@pytest.mark.parametrize("name, kfwd", [("THERMO_KFWD", 50.0), ("MAL_KFWD", 0.05)],
+                         ids=["this model", "the solver's mass action law"])
+def test_a_reaction_among_bound_states_runs_the_same_with_either_jacobian(name, kfwd):
+    # The residual the previous evaluation left in the bound states also made the column,
+    # with FV and the arrow-head optimisation, several times slower with the analytic
+    # Jacobian, and moved its run 8e-11 away from the run with AD. Here both Jacobians
+    # are exact, so the two runs agree to rounding.
+    analytic, autodiff = (
+        run_simulation(_column_with_resin(_b1_to_b2(name, kfwd), analytic_jacobian),
+                       output="unit_001/SOLUTION_SOLID")
+        for analytic_jacobian in (1, 0))
+
+    assert np.max(np.abs(autodiff - autodiff[0])) > 0.1
+    np.testing.assert_allclose(analytic, autodiff, rtol=0.0, atol=1e-12)
+
+
 @pytest.mark.parametrize("nbound, solid, sensitive", [
     ([2, 1], [0.0, -1.0, 1.0], ("MAL_EXPONENTS_SOLID_FWD", 0, 1)),
     ([1, 0, 1], [-1.0, 1.0], ("MAL_EXPONENTS_SOLID_BWD", 2, 0)),
