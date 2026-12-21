@@ -393,6 +393,63 @@ def test_davies_follows_sit_in_the_column_example_only_within_its_range():
     assert np.ptp(ideal) < 1e-12
 
 
+# ── rapid equilibrium from an empty or a dilute start ─────────
+
+def _buffer_equilibrium(column, model, start):
+    """The equilibrium of the start's totals by the Python solver, zero in each species
+    the start holds none of."""
+    if not np.any(start):
+        return np.zeros_like(start)
+    names = model.species_names
+    c = rx.solve_equilibrium(model, c0=dict(zip(names, start)), T=column.T)
+    return np.array([c[name] if value > 0.0 else 0.0 for name, value in zip(names, start)])
+
+
+@pytest.mark.parametrize("analytic_jacobian", [1, 0], ids=["analytic", "AD"])
+@pytest.mark.parametrize("dilution", [1e-3, 1e-6])
+def test_the_tank_equilibrates_a_dilute_start(dilution, analytic_jacobian):
+    # The buffer of the column example, diluted, is off its equilibrium, since the acid
+    # dissociates further on dilution. A rapid equilibrium is a constraint on
+    # activities, which the dilution makes small beside the conservation rows of
+    # consistent initialisation, in mol/m^3. Until the constraint was scaled by the
+    # reference concentration the initialisation could not meet it, and the
+    # integrator failed at t = 0.
+    column = _column_example()
+    model = column.build_model(column.ACTIVITY["Davies"])
+    start = dilution * column.feed(model)
+    out = run_simulation(_batch_cstr(len(start), start.tolist(),
+                                     rx.to_simulator_reaction(model, T=column.T), analytic_jacobian))
+
+    np.testing.assert_allclose(out[0], _buffer_equilibrium(column, model, start), rtol=1e-8, atol=1e-20)
+    np.testing.assert_allclose(out[-1], out[0], rtol=1e-8, atol=1e-20)
+
+
+@pytest.mark.parametrize("start", ["empty", "1e-10 of each", "a millionth of the feed",
+                                   "a thousandth of the feed"])
+def test_the_column_equilibrates_an_empty_or_a_dilute_start(start):
+    # From an empty bed a Newton step took the ionic strength below zero, where the
+    # square root of Davies has no value, and from a dilute one consistent
+    # initialisation could not meet the equilibrium. Either way the integrator failed
+    # at t = 0. Now the first outlet is the start at equilibrium, and the buffer
+    # flushes the column in its five residence times. FV discretises it, as DG fails
+    # on such a bed, and the Jacobian is analytic, as AD fails in a column with rapid
+    # equilibrium from any start. Both failures are the solver's, with its own
+    # MASS_ACTION_LAW as well.
+    column = _column_example()
+    model = column.build_model(column.ACTIVITY["Davies"])
+    c_feed = column.feed(model)
+    init = {"empty": 0.0 * c_feed, "1e-10 of each": np.full(len(c_feed), 1e-10),
+            "a millionth of the feed": 1e-6 * c_feed, "a thousandth of the feed": 1e-3 * c_feed}[start]
+    config = column.column_config(model, c_feed, "FV")
+    config["model"]["unit_001"]["INIT_C"] = init.tolist()
+    config["solver"]["sections"] = {"NSEC": 1, "SECTION_TIMES": [0.0, 500.0], "SECTION_CONTINUITY": []}
+    config["solver"]["USER_SOLUTION_TIMES"] = np.linspace(0.0, 500.0, 51).tolist()
+    out = column.run(config)
+
+    np.testing.assert_allclose(out[0], _buffer_equilibrium(column, model, init), rtol=1e-8, atol=1e-20)
+    np.testing.assert_allclose(out[-1], c_feed, rtol=1e-8, atol=1e-12)
+
+
 # ── on the bound phase ────────────────────────────────────────
 
 V_LIQUID, V_SOLID = 1e-3, 1.7e-3

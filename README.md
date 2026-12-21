@@ -405,8 +405,8 @@ above where it started. Davies follows SIT to within 0.02 up to its limit of abo
 then overshoots: by the end it is 0.08 above SIT and past even the ideal value. With ideal
 activities the same column shows no salt effect at all.
 
-Rapid equilibrium in a column needs an initial state already at equilibrium;
-[`cpp/README.md`][cpp-rapid-equilibrium] has the details. The column is
+The column brings its initial state onto equilibrium itself;
+[`cpp/README.md`][cpp-rapid-equilibrium] has where rapid equilibrium works. The column is
 discretised with finite volumes, or with `--method DG` by discontinuous Galerkin: both take
 about a second per activity model and differ by about 7e-5 in p[H], the error of the 100
 finite-volume cells.
@@ -512,7 +512,7 @@ reactions are added.
 
 ## Validation
 
-549 tests, including the reference cases:
+557 tests, including the reference cases:
 
 - `K = 4` with 1000 mol/m³ of A gives exactly 200/800
 - Davies `gamma(H+)` at `I = 150 mM`, 25 °C is 0.7600

@@ -184,9 +184,9 @@ is not available everywhere:
 
 | Unit operation | Rapid equilibrium |
 |----------------|-------------------|
-| `STIRRED_TANK` | yes; consistent initialisation equilibrates `INIT_C` itself |
-| `COLUMN` without particles, FV or DG | yes, but `INIT_C` must already be at equilibrium |
-| `COLUMN` with particles, DG, or FV with `FV_ARROW_HEAD_OPTIMIZATION = 0` | yes, but `INIT_C` must already be at equilibrium |
+| `STIRRED_TANK` | yes |
+| `COLUMN` without particles, FV or DG | yes |
+| `COLUMN` with particles, DG, or FV with `FV_ARROW_HEAD_OPTIMIZATION = 0` | yes |
 | `COLUMN` with particles, FV with the arrow-head optimisation on | rejected at setup |
 
 With particles, FV with the arrow-head optimisation on, its default, selects a specialised
@@ -194,15 +194,28 @@ unit that rejects the reaction, so the switch has to be set to 0 there. DG needs
 `SPATIAL_METHOD = "DG"` with `POLYDEG` and `NELEM` in the `discretization` group. Other
 units, such as two-dimensional columns and the multichannel model, were not checked.
 
-In the column, an `INIT_C` off equilibrium makes the integrator fail at `t = 0` with either
-discretisation, even with full consistent initialisation; the stirred tank recovers from the
-same state. A step in temperature does not upset the column that way: at the step its
-consistent initialisation moves the state onto the new equilibrium, as the tank's does. The
-feed is not affected and may be off equilibrium, since the column equilibrates what flows
-in. Compute `INIT_C` with `reactions.solve_equilibrium`, as
-[`examples/column_salt_gradient.py`](../examples/column_salt_gradient.py) does. That
-example runs with FV (100 cells) or, given `--method DG`, with DG (degree 4 on 20
-elements); both take about a second per activity model and differ by about 7e-5 in p[H].
+Consistent initialisation moves `INIT_C`, and `INIT_CP` in the particles, each onto the
+equilibrium of its own totals, so neither has to be at equilibrium to start with. Nor does
+the feed, which the column equilibrates as it flows in. A step in temperature moves the
+state onto the new equilibrium the same way. The start may be dilute or empty, too. The
+model scales each constraint by the smallest reference concentration among the states of
+its reaction, so a dilute state does not leave it too small beside the conservation rows
+that consistent initialisation solves with it. An ionic strength that a Newton step takes
+below zero counts as zero. [`examples/column_salt_gradient.py`](../examples/column_salt_gradient.py)
+runs with FV (100 cells) or, given `--method DG`, with DG (degree 4 on 20 elements); both
+take about a second per activity model and differ by about 7e-5 in p[H].
+
+Three cases still fail in the solver, with its own `MASS_ACTION_LAW` as well:
+
+- With DG, a feed that carries the reacting species into a bed with none or very little of
+  them fails soon after the start. FV runs it.
+- A column fails at `t = 0` when its Jacobian comes from AD, with
+  `USE_ANALYTIC_JACOBIAN = 0` in `discretization`. The analytic Jacobian runs.
+- With water and its autoionization among the reactions, the solver's default consistency
+  solver does not bring an `INIT_C` off equilibrium onto it, and the integrator fails at
+  `t = 0`. `SOLVER_NAME = "ATRN_RES"` in a `consistency_solver` group does, placed in the
+  unit's group for `STIRRED_TANK` and in `discretization` for `COLUMN`. Otherwise compute
+  `INIT_C` with `reactions.solve_equilibrium`.
 
 Where rapid equilibrium is unavailable, use a kinetic reaction with a large `THERMO_KFWD`.
 Since `k_r` is derived as `k_f / K`, a fast kinetic reaction relaxes onto the same
