@@ -1060,11 +1060,12 @@ def test_the_external_variant_at_a_constant_value_runs_as_the_plain_model(where)
 # ── sensitivities of reactions among bound states ─────────────
 
 def _column_with_resin(reaction, analytic_jacobian=1, nbound=(1, 1), init_q=(2.0, 0.5),
-                       group="solid"):
+                       group="solid", method="FV"):
     """The column with pores, whose particles hold the bound states nbound counts and no
     binding model, so that the reaction alone moves them. It runs among the bound states
-    (group "solid") or between those and the pore liquid ("cross_phase")."""
-    config = _column_with_pores(None, "FV", len(nbound))
+    (group "solid") or between those and the pore liquid ("cross_phase"). The column is
+    discretised with method, FV or DG."""
+    config = _column_with_pores(None, method, len(nbound))
     unit = config["model"]["unit_001"]
     del unit["NREAC_LIQUID"], unit["liquid_reaction_000"]
     unit["USE_ANALYTIC_JACOBIAN"] = analytic_jacobian
@@ -1080,11 +1081,12 @@ def _column_with_resin(reaction, analytic_jacobian=1, nbound=(1, 1), init_q=(2.0
 RESIN_SENSITIVITY = "/output/sensitivity/param_000/unit_001/SENS_SOLID"
 
 
-def _resin_sensitivity(config, name, comp=-1, bound=-1):
-    """Asks the column for the sensitivity of its bound states to the parameter name of
-    the reaction of its particles, at a component and bound state or at none."""
+def _resin_sensitivity(config, name, comp=-1, bound=-1, unit=1):
+    """Asks the column, or the unit operation with the index unit, for the sensitivity of
+    its bound states to the parameter name of the reaction of its particles, at a
+    component and bound state or at none."""
     config["sensitivity"] = {"NSENS": 1, "SENS_METHOD": "ad1", "param_000": {
-        "SENS_UNIT": [1], "SENS_NAME": name, "SENS_COMP": [comp], "SENS_PARTYPE": [0],
+        "SENS_UNIT": [unit], "SENS_NAME": name, "SENS_COMP": [comp], "SENS_PARTYPE": [0],
         "SENS_BOUNDPHASE": [bound], "SENS_REACTION": [0], "SENS_SECTION": [-1],
         "SENS_ABSTOL": [1e-10], "SENS_FACTOR": [1.0]}}
     return config
@@ -1186,3 +1188,62 @@ def test_a_sensitivity_names_a_row_of_the_solvers_laws_in_a_solid_group(name, re
 
     assert np.max(np.abs(sensitivity)) > 0.05
     np.testing.assert_allclose(sensitivity, (up - down) / (2.0 * h), rtol=0.0, atol=1e-8)
+
+
+# ── sensitivities of the reactions of a particle type in any unit ─────────
+
+def _resin_in(where, reaction, analytic_jacobian=1):
+    """B1 <-> B2 among the bound states of the particle type of the tank, of the column
+    with DG or with FV and FV_ARROW_HEAD_OPTIMIZATION = 0, or of the column in two
+    dimensions. Returns the configuration and the index of the unit operation."""
+    if where == "tank":
+        config = _tank_with_resin([2.0, 0.5], [1, 1], [1.5, 0.25], "solid", reaction,
+                                  analytic_jacobian)
+        config["return"]["unit_000"]["WRITE_SENS_SOLID"] = 1
+        return config, 0
+
+    method = "FV" if where == "column FV without the arrow head" else "DG"
+    config = _column_with_resin(reaction, analytic_jacobian, method=method)
+    unit = config["model"]["unit_001"]
+    if where == "column FV without the arrow head":
+        unit["discretization"]["FV_ARROW_HEAD_OPTIMIZATION"] = 0
+    elif where == "column 2D":
+        # Closed, since the flow into each of its radial ports, one for each of its two
+        # radial nodes, has to match the cross-section of the node.
+        del unit["COL_DISPERSION"]
+        unit.update(SPATIAL_RESOLUTION_BULK="2D", COL_DISPERSION_AXIAL=1e-7,
+                    COL_DISPERSION_RADIAL=1e-7, PORTS=2)
+        unit["discretization"] = {
+            "SPATIAL_METHOD": "DG", "AXIAL_NELEM": 4, "AXIAL_POLYDEG": 3,
+            "RADIAL_DISC_TYPE": "EQUIDISTANT", "RADIAL_NELEM": 1, "RADIAL_POLYDEG": 1,
+            "USE_ANALYTIC_JACOBIAN": analytic_jacobian}
+        config["model"]["connections"]["switch_000"]["CONNECTIONS"] = []
+        config["solver"]["time_integrator"]["RELTOL"] = 1e-10
+    return config, 1
+
+
+@pytest.mark.parametrize("name, kfwd", [("THERMO_KFWD", 50.0), ("MAL_KFWD", 0.05)],
+                         ids=["this model", "the solver's mass action law"])
+@pytest.mark.parametrize("analytic_jacobian", [1, 0], ids=["analytic Jacobian", "AD Jacobian"])
+@pytest.mark.parametrize("where", ["tank", "column DG", "column FV without the arrow head",
+                                   "column 2D"])
+def test_a_sensitivity_finds_the_reaction_of_a_particle_type_in_any_unit(
+        where, analytic_jacobian, name, kfwd):
+    # These units keep the reactions of a particle type in its particle model, where no
+    # parameter lookup searched, so the sensitivity was refused as an unknown parameter.
+    # The column with FV and the arrow-head optimisation keeps them where the solver's
+    # base class looks, and the test above runs it.
+    def resin(kfwd):
+        return _resin_in(where, _b1_to_b2(name, kfwd), analytic_jacobian)
+
+    config, unit = resin(kfwd)
+    sensitivity = run_simulation(_resin_sensitivity(config, name, unit=unit),
+                                 output=f"/output/sensitivity/param_000/unit_{unit:03d}/SENS_SOLID")
+    h = 1e-4 * kfwd
+    up, down = (run_simulation(resin(kfwd + step)[0], output=f"unit_{unit:03d}/SOLUTION_SOLID")
+                for step in (h, -h))
+    reference = (up - down) / (2.0 * h)
+
+    scale = np.max(np.abs(reference))
+    assert scale > 1e-3
+    np.testing.assert_allclose(sensitivity, reference, rtol=0.0, atol=1e-6 * scale)
