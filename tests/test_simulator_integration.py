@@ -41,14 +41,14 @@ GROUP_KEYS = {"model", "solver", "return", "connections", "sections", "time_inte
 
 
 def _batch_cstr(ncomp, init_c, reaction, analytic_jacobian=1):
-    """A batch CSTR (no inlet, no outlet) with one liquid-phase reaction."""
+    """A batch stirred tank (no inlet, no outlet) with one liquid-phase reaction."""
     return {
         "model": {
             "NUNITS": 1,
             "connections": {"NSWITCHES": 1, "switch_000": {"CONNECTIONS": [], "SECTION": 0}},
             "solver": {"GS_TYPE": 1, "MAX_KRYLOV": 0, "MAX_RESTARTS": 10, "SCHUR_SAFETY": 1e-8},
             "unit_000": {
-                "UNIT_TYPE": "CSTR",
+                "UNIT_TYPE": "STIRRED_TANK",
                 "NCOMP": ncomp,
                 "INIT_C": init_c,
                 "INIT_LIQUID_VOLUME": 1.0,
@@ -535,8 +535,8 @@ def test_ion_exchange_in_a_column_loads_the_resin_to_equilibrium_and_closes_the_
             "unit_000": {"UNIT_TYPE": "INLET", "NCOMP": 3,
                          "INLET_TYPE": "PIECEWISE_CUBIC_POLY", "sec_000": section()},
             "unit_001": {
-                "UNIT_TYPE": "COLUMN_MODEL_1D", "NCOMP": 3,
-                "GEOMETRY": "AXIAL_FLOW_CYLINDER", "FORWARD_FLOW": 1,
+                "UNIT_TYPE": "COLUMN", "NCOMP": 3,
+                "GEOMETRY": "CYLINDER", "FLOW_DIRECTION": 1,
                 "BED_LENGTH": length, "CROSS_SECTION_AREA": area, "COL_POROSITY": eps_c,
                 "COL_DISPERSION": 1e-7, "INIT_C": init_c, "NPARTYPE": 1,
                 "USE_ANALYTIC_JACOBIAN": 1,
@@ -748,9 +748,13 @@ def test_rapid_equilibrium_is_at_the_new_temperature_from_the_step():
         np.testing.assert_allclose(row, [expected["A"], expected["B-"]], rtol=1e-8)
 
 
-def test_a_column_follows_a_temperature_step():
-    # Fast kinetics hold every cell at the equilibrium of the section's temperature. The
-    # feed, made up at the first temperature, leaves at the second's equilibrium.
+@pytest.mark.parametrize("kinetics", [{"mode": "kinetic", "rate_constant": rx.RateConstantFixed(1e6)},
+                                      {"mode": "equil"}], ids=["fast kinetics", "rapid equilibrium"])
+def test_a_column_follows_a_temperature_step(kinetics):
+    # Fast kinetics hold every cell at the equilibrium of the section's temperature, and so
+    # does rapid equilibrium, whose state the column's consistent initialisation moves onto
+    # the new equilibrium at the step. The feed, made up at the first temperature, leaves at
+    # the second's equilibrium.
     t_end, n_times, flow = 600.0, 121, 4e-8
     total = {"A": 10.0, "B-": 0.0}
     before, after = (rx.solve_equilibrium(_warming("equil"), c0=total, T=T)
@@ -761,7 +765,7 @@ def test_a_column_follows_a_temperature_step():
         return {"CONST_COEFF": feed, "LIN_COEFF": [0.0, 0.0], "QUAD_COEFF": [0.0, 0.0],
                 "CUBE_COEFF": [0.0, 0.0]}
 
-    model = _warming("kinetic", rate_constant=rx.RateConstantFixed(1e6))
+    model = _warming(**kinetics)
     config = {
         "model": {
             "NUNITS": 3,
@@ -771,9 +775,9 @@ def test_a_column_follows_a_temperature_step():
             "unit_000": {"UNIT_TYPE": "INLET", "NCOMP": 2, "INLET_TYPE": "PIECEWISE_CUBIC_POLY",
                          "sec_000": inlet(), "sec_001": inlet()},
             "unit_001": {
-                "UNIT_TYPE": "COLUMN_MODEL_1D", "NCOMP": 2,
-                "GEOMETRY": "AXIAL_FLOW_CYLINDER", "FORWARD_FLOW": 1,
-                "BED_LENGTH": 0.1, "CROSS_SECTION_AREA": 1e-4, "COL_POROSITY": 0.4,
+                "UNIT_TYPE": "COLUMN", "NCOMP": 2,
+                "GEOMETRY": "CYLINDER", "FLOW_DIRECTION": 1,
+                "BED_LENGTH": 0.1, "CROSS_SECTION_AREA": 0.4e-4, "COL_POROSITY": 1.0,
                 "COL_DISPERSION": 1e-7, "INIT_C": feed, "NPARTYPE": 0, "USE_ANALYTIC_JACOBIAN": 1,
                 "NREAC_LIQUID": 1,
                 "liquid_reaction_000": rx.to_simulator_reaction(model, T=[T_BEFORE, T_AFTER]),
@@ -900,8 +904,8 @@ def _column_with_pores(reaction, method, ncomp=2):
                          "sec_000": {"CONST_COEFF": [1.0] + zeros[1:], "LIN_COEFF": zeros,
                                      "QUAD_COEFF": zeros, "CUBE_COEFF": zeros}},
             "unit_001": {
-                "UNIT_TYPE": "COLUMN_MODEL_1D", "NCOMP": ncomp,
-                "GEOMETRY": "AXIAL_FLOW_CYLINDER", "FORWARD_FLOW": 1,
+                "UNIT_TYPE": "COLUMN", "NCOMP": ncomp,
+                "GEOMETRY": "CYLINDER", "FLOW_DIRECTION": 1,
                 "BED_LENGTH": 0.1, "CROSS_SECTION_AREA": 1e-4, "COL_POROSITY": 0.4,
                 "COL_DISPERSION": 1e-7, "INIT_C": zeros, "NPARTYPE": 1,
                 "USE_ANALYTIC_JACOBIAN": 1, "NREAC_LIQUID": 1, "liquid_reaction_000": reaction,

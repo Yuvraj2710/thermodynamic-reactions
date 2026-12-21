@@ -72,9 +72,9 @@ ACTIVITY = {
 BINARY = os.environ.get("SIMULATOR_CLI") or shutil.which("cadet-cli")
 
 # The column's spatial discretisation, finite volumes or discontinuous Galerkin.
-# COLUMN_MODEL_1D implements rapid-equilibrium reactions in the bulk liquid with
-# either. With FV it is otherwise routed to an older column class that rejects
-# them, hence the arrow-head switch.
+# A column takes rapid-equilibrium reactions in its bulk liquid with either. Once
+# it has particles, FV with the arrow-head optimisation on selects a specialised
+# unit that rejects them, so the switch is off.
 DISCRETISATIONS = {
     "FV": {"SPATIAL_METHOD": "FV", "FV_ARROW_HEAD_OPTIMIZATION": 0, "NCOL": 100,
            "RECONSTRUCTION": "WENO",
@@ -157,13 +157,15 @@ def column_config(model: rx.ReactionModel, c_feed: np.ndarray, method: str = "FV
                 "sec_001": inlet_section(ramp),
             },
             "unit_001": {
-                "UNIT_TYPE": "COLUMN_MODEL_1D",
+                "UNIT_TYPE": "COLUMN",
                 "NCOMP": n,
-                "GEOMETRY": "AXIAL_FLOW_CYLINDER",
-                "FORWARD_FLOW": 1,
+                "GEOMETRY": "CYLINDER",
+                "FLOW_DIRECTION": 1,
                 "BED_LENGTH": 0.1,
-                "CROSS_SECTION_AREA": 1e-4,
-                "COL_POROSITY": 0.4,
+                # Without particles the column holds liquid alone, so its porosity
+                # is 1 and its whole cross-section is open to the flow.
+                "CROSS_SECTION_AREA": 0.4e-4,
+                "COL_POROSITY": 1.0,
                 "COL_DISPERSION": 1e-7,
                 "INIT_C": c_feed.tolist(),
                 "NPARTYPE": 0,
