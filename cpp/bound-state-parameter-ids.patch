@@ -1,0 +1,30 @@
+diff --git a/src/libcadet/model/reaction/MassActionLawReaction.cpp b/src/libcadet/model/reaction/MassActionLawReaction.cpp
+index 412e6cb5..af32089f 100644
+--- a/src/libcadet/model/reaction/MassActionLawReaction.cpp
++++ b/src/libcadet/model/reaction/MassActionLawReaction.cpp
+@@ -84,7 +84,9 @@ namespace
+ 		const cadet::StringHash hashName = cadet::hashStringRuntime(paramName);
+ 		cadet::registerParam2DArray(parameters, mat.data(), mat.elements(), [=](bool multi, unsigned int row, unsigned int col)
+ 			{
+-				const unsigned int comp = std::lower_bound(boundOffset, boundOffset + nComp, row) - boundOffset;
++				// The bound state belongs to the last component whose bound states start at or before
++				// it, which passes over components without bound states
++				const unsigned int comp = std::upper_bound(boundOffset, boundOffset + nComp, row) - boundOffset - 1;
+ 				const unsigned int bnd = row - boundOffset[comp];
+ 				return cadet::makeParamId(hashName, unitOpIdx, comp, parTypeIdx, bnd, col, cadet::SectionIndep);
+ 			},
+diff --git a/src/libcadet/model/reaction/MassActionLawReactionCrossPhase.cpp b/src/libcadet/model/reaction/MassActionLawReactionCrossPhase.cpp
+index 9feec315..045bdab0 100644
+--- a/src/libcadet/model/reaction/MassActionLawReactionCrossPhase.cpp
++++ b/src/libcadet/model/reaction/MassActionLawReactionCrossPhase.cpp
+@@ -89,7 +89,9 @@ namespace cadet
+ 				const cadet::StringHash hashName = cadet::hashStringRuntime(paramName);
+ 				cadet::registerParam2DArray(parameters, mat.data(), mat.elements(), [=](bool multi, unsigned int row, unsigned int col)
+ 					{
+-						const unsigned int comp = std::lower_bound(boundOffset, boundOffset + nComp, row) - boundOffset;
++						// The bound state belongs to the last component whose bound states start at or before
++						// it, which passes over components without bound states
++						const unsigned int comp = std::upper_bound(boundOffset, boundOffset + nComp, row) - boundOffset - 1;
+ 						const unsigned int bnd = row - boundOffset[comp];
+ 						return cadet::makeParamId(hashName, unitOpIdx, comp, parTypeIdx, bnd, col, cadet::SectionIndep);
+ 					},
