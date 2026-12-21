@@ -13,6 +13,14 @@ wrong equilibrium will do so somewhere in a parameter sweep. Here `K` is the par
 `k_r = k_f / K` is always derived, so consistency is structural rather than something a
 calibration can break.
 
+Between reactions it is checked instead. Where reactions close a cycle, as `A <-> B`,
+`B <-> C` and `C <-> A` do, their equilibrium constants have to multiply to one, or no free
+energy lies behind them and they turn around the cycle for ever. A reaction that combines
+others, as the last of a cycle does, takes its `K` from theirs, and its enthalpy and heat
+capacity too, which keeps the cycle closed as the temperature moves. `ReactionModel`
+refuses a model whose values don't follow; mass-action reactions, with their independent
+`k_f` and `k_r`, are left out of the check.
+
 On top of that the rate law is written in activities rather than concentrations:
 
 ```
@@ -504,7 +512,7 @@ reactions are added.
 
 ## Validation
 
-511 tests, including the reference cases:
+523 tests, including the reference cases:
 
 - `K = 4` with 1000 mol/m³ of A gives exactly 200/800
 - Davies `gamma(H+)` at `I = 150 mM`, 25 °C is 0.7600

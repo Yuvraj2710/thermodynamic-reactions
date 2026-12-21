@@ -521,6 +521,12 @@ class ReactionModel:
     the relative permittivity of the model's solvent, when there is one solvent
     and it has one, as common.water does. model.activity_model is then a copy
     that carries it, and the model passed in is left as it was.
+
+    A thermodynamic reaction that combines earlier ones, as the one closing a
+    cycle does, has its equilibrium constant, enthalpy and heat capacity fixed
+    by theirs, and the model raises ValueError if they don't follow at T. For
+    fixed and van 't Hoff constants, with or without a heat capacity, that
+    makes them follow at every temperature. Mass-action reactions are left out.
     """
 
     def __init__(
@@ -542,6 +548,7 @@ class ReactionModel:
         for rxn in self.reactions:
             rxn.bind_species(self.species_names)
         self._build_stoichiometry_matrix()
+        self._check_cycles()
         self._kinetic = _KineticFluxes(self)
 
     def __repr__(self) -> str:
@@ -579,6 +586,66 @@ class ReactionModel:
             self.S = np.column_stack([rxn.stoichiometry_vec for rxn in self.reactions])
         else:
             self.S = np.zeros((self.n_species, 0), dtype=float)
+
+    def _check_cycles(self):
+        """Refuse thermodynamic reactions that disagree around a cycle.
+
+        A reaction that combines earlier ones, ν = Σ x_k ν_k, as the one that
+        closes a cycle does, has its equilibrium constant fixed by theirs,
+        K = ∏ K_k^x_k (Wegscheider's condition). Any other value leaves no free
+        energy behind the reactions, and the kinetic ones turn around the cycle
+        for ever. Its enthalpy and heat capacity are the same combination of
+        theirs (Hess's law), which keeps K in step as the temperature moves.
+        Mass-action reactions, whose k_f and k_r are independent, are not held
+        to it.
+        """
+        T = self.default_T
+        # Each quantity made dimensionless, with how closely it has to agree.
+        # The closed forms of K(T) give all three exactly, but the base class
+        # differences ln K for the enthalpy and the enthalpy for the heat
+        # capacity, which leaves about 1e-10 and 1e-5 of noise in those.
+        checks = (("equilibrium constant", "K", "", 1.0, 1e-9),
+                  ("reaction enthalpy", "ΔrH", " J/mol", R * T, 1e-6),
+                  ("reaction heat capacity", "ΔrCp", " J/(mol·K)", R, 1e-3))
+
+        def quantities(rxn: ThermodynamicReaction) -> np.ndarray:
+            with np.errstate(divide="ignore", invalid="ignore"):
+                ln_K = np.log(rxn._K.K(T))
+            return np.array([ln_K, rxn.reaction_enthalpy(T), rxn.reaction_heat_capacity(T)])
+
+        chosen: list[int] = []
+        for j, rxn in enumerate(self.reactions):
+            if not isinstance(rxn, ThermodynamicReaction):
+                continue
+            if np.linalg.matrix_rank(self.S[:, chosen + [j]]) > len(chosen):
+                chosen.append(j)
+                continue
+            x = (np.linalg.lstsq(self.S[:, chosen], self.S[:, j], rcond=None)[0]
+                 if chosen else np.zeros(0))
+            parts = [(coefficient, self.reactions[k]) for coefficient, k in zip(x, chosen)
+                     if abs(coefficient) > 1e-12]
+            own = quantities(rxn)
+            terms = np.array([coefficient * quantities(other) for coefficient, other in parts])
+            terms = np.reshape(terms, (len(parts), 3))
+            if not (np.all(np.isfinite(own)) and np.all(np.isfinite(terms))):
+                continue
+            scales = np.array([check[3] for check in checks])
+            expected = terms.sum(axis=0)
+            size = 1.0 + np.sum(np.abs(own) / scales) + np.sum(np.abs(terms) / scales)
+            for q, (what, symbol, unit, scale, tolerance) in enumerate(checks):
+                if abs(own[q] - expected[q]) / scale <= tolerance * size:
+                    continue
+                if q == 0:
+                    want, have = np.exp(expected[q]), rxn._K.K(T)
+                else:
+                    want, have = expected[q], own[q]
+                raise ValueError(
+                    f"{rxn.stoichiometry_str!r} {_combination(parts)}, so its {what} follows: "
+                    f"{symbol} = {want:.12g}{unit} at {T} K, but it is {have:.12g}{unit}. "
+                    f"Around a cycle of reactions the equilibrium constants have to multiply "
+                    f"to one, and the enthalpies and heat capacities add up to zero, or no "
+                    f"free energy lies behind the reactions."
+                )
 
     def volumetric_heat_capacity(self, c: np.ndarray) -> float:
         """ρC_p = Σ_k c_k C_p,k [J/(m³·K)] over the species with a heat capacity.
@@ -1094,6 +1161,18 @@ class ReactionModel:
             ))
 
         return reports
+
+
+def _combination(parts: list[tuple[float, ReactionBase]]) -> str:
+    """Say which reactions, by how much, make up one that combines them."""
+    if not parts:
+        return "changes no amount"
+    text = ""
+    for coefficient, rxn in parts:
+        sign = "-" if coefficient < 0.0 else "+"
+        size = "" if np.isclose(abs(coefficient), 1.0) else f"{abs(coefficient):g} × "
+        text += (f" {sign} " if text else sign.strip("+")) + f"{size}{rxn.stoichiometry_str!r}"
+    return f"is {text}"
 
 
 def _plain_thermodynamic(rxn: ReactionBase) -> bool:

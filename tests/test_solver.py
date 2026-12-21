@@ -616,14 +616,15 @@ def test_thermodynamically_consistent_cycle_solves():
     assert result["C"] / result["B"] == pytest.approx(3.0, rel=1e-8)
 
 
-def test_inconsistent_cycle_has_no_equilibrium_and_raises():
-    # Constants multiplying to 30 around a cycle leave no state where every
-    # reaction is at rest; the solver must say so rather than return one.
-    model = ReactionModel([Component("A"), Component("B"), Component("C")], [
-        _kinetic("A <-> B", 2.0), _kinetic("B <-> C", 3.0), _kinetic("C <-> A", 5.0),
+def test_equilibria_at_odds_through_a_held_species_raise():
+    # The two form no cycle, but agree only where a(H+) = 1e-3 / 2. Held at
+    # 1e-3, H+ leaves no state where both are at rest; the solver must say so
+    # rather than return one.
+    model = ReactionModel([Component("A"), Component("B"), Component("H+", charge=+1)], [
+        _kinetic("A <-> B + H+", 1e-3), _kinetic("A <-> B", 2.0),
     ])
     with pytest.raises(ConvergenceError):
-        solve_equilibrium(model, c0={"A": 1.0})
+        solve_equilibrium(model, c0={"A": 1.0, "H+": 1.0}, prescribed={"H+": 1.0})
 
 
 def test_documented_one_way_enzymatic_reaction():

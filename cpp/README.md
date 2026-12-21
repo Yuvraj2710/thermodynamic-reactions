@@ -104,6 +104,11 @@ Set `TYPE` to `THERMODYNAMIC_REACTION`, or `EXT_THERMODYNAMIC_REACTION` to drive
 | `THERMO_TEMPERATURE` | scalar or `n_sec` | `298.15` | operating temperature [K], reported only |
 | `IS_KINETIC` | `n_reac` | `1` | `0` makes the reaction a rapid-equilibrium constraint |
 
+The model takes `THERMO_KEQ` as given. Where reactions close a cycle, their values have to
+multiply to one in every section, or the reactions turn around the cycle for ever.
+`ReactionModel` checks that before `to_simulator_reaction` writes them out, but a
+configuration written by hand is not checked.
+
 The ionic strength used for the activity coefficients is the background value plus the
 local composition, `I = I_bg + 0.5 * sum(c_i * z_i^2)`, so an activity correction
 responds to a salt gradient travelling through the column.
