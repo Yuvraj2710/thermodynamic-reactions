@@ -25,7 +25,8 @@ git -C "$SOLVER" apply "$PWD/register-thermodynamic-reaction.patch" \
     "$PWD/pass-external-functions-to-reactions.patch" \
     "$PWD/initialize-solid-phase-residual.patch" \
     "$PWD/bound-state-parameter-ids.patch" \
-    "$PWD/solid-reaction-group-sizes.patch"
+    "$PWD/solid-reaction-group-sizes.patch" \
+    "$PWD/particle-reaction-parameters.patch"
 
 cmake --build "$SOLVER/build" --target cadet-cli
 ```
@@ -76,6 +77,17 @@ the two take a row for each bound state there. A sensitivity names a row of
 `MAL_STOICHIOMETRY` there by its component and bound state, and a row of
 `MICHAELIS_MENTEN`'s by its index among the bound states. This model reads
 `THERMO_STOICHIOMETRY_SOLID` and runs the same without it.
+
+The sixth fixes the parameter sensitivities of every reaction of a particle type, the
+solver's own included, in `STIRRED_TANK` and in a `COLUMN` with DG, with FV and
+`FV_ARROW_HEAD_OPTIMIZATION = 0`, or in two dimensions. These unit operations keep the
+reactions of a particle type in its particle model, where no parameter lookup searched,
+so a sensitivity to a parameter of a `liquid_reaction_XXX`, `solid_reaction_XXX` or
+`cross_phase_reaction_XXX` group of `particle_type_XXX` was refused as an unknown
+parameter. Only FV with the arrow-head optimisation on found it. The patch has the base
+class of the solver's unit operations search those reactions as well, after the
+reactions of the unit's own liquid. Everything but these sensitivities runs the same
+without it.
 
 The paths, the build target and the binary name are the solver's own and cannot be renamed
 from this side.
@@ -347,6 +359,8 @@ already varies them over time.
   section, `SENS_REACTION` and `SENS_SECTION`. The parameter handler would count every value
   as a reaction of its own, so the model registers these itself. The reactions of a unit's
   own liquid are under particle type 0, `SENS_PARTYPE = 0`, where the solver puts them.
+  Those of particle type 0 are under the same index, so where both have a parameter, a
+  sensitivity to it reaches the one of the unit's own liquid.
 
 ## License
 

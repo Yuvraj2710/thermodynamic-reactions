@@ -1,0 +1,182 @@
+diff --git a/src/libcadet/model/ColumnModel1D.cpp b/src/libcadet/model/ColumnModel1D.cpp
+index bca8ac81..7c175019 100644
+--- a/src/libcadet/model/ColumnModel1D.cpp
++++ b/src/libcadet/model/ColumnModel1D.cpp
+@@ -270,6 +270,11 @@ bool ColumnModel1D<ConvDispOperator>::configureModelDiscretization(IParameterPro
+ 	if (std::any_of(_particles.begin(), _particles.end(), [](IParticleModel* pm) { return !static_cast<bool>(pm); }))
+ 		throw InvalidParameterException("Particle model configuration failed");
+ 
++	// The particle models own the reactions of the particle types, whose parameters the base class looks up
++	_reacParticleModel.clear();
++	for (IParticleModel* pm : _particles)
++		_reacParticleModel.push_back(pm->reactionSystem());
++
+ 	bool particleConfSuccess = true;
+ 	for (int parType = 0; parType < _disc.nParType; parType++)
+ 	{
+diff --git a/src/libcadet/model/ColumnModel2D.cpp b/src/libcadet/model/ColumnModel2D.cpp
+index d7782e7c..72b7950c 100644
+--- a/src/libcadet/model/ColumnModel2D.cpp
++++ b/src/libcadet/model/ColumnModel2D.cpp
+@@ -418,6 +418,11 @@ bool ColumnModel2D::configureModelDiscretization(IParameterProvider& paramProvid
+ 		paramProvider.popScope(); // particle_type_xxx
+ 	}
+ 
++	// The particle models own the reactions of the particle types, whose parameters the base class looks up
++	_reacParticleModel.clear();
++	for (IParticleModel* pm : _particles)
++		_reacParticleModel.push_back(pm->reactionSystem());
++
+ 	bool particleConfSuccess = true;
+ 	Indexer idxr(_disc);
+ 
+diff --git a/src/libcadet/model/StirredTankModel.cpp b/src/libcadet/model/StirredTankModel.cpp
+index e205ac4c..a79bbb2c 100644
+--- a/src/libcadet/model/StirredTankModel.cpp
++++ b/src/libcadet/model/StirredTankModel.cpp
+@@ -205,6 +205,11 @@ bool StirredTankModel::configureModelDiscretization(IParameterProvider& paramPro
+ 			throw InvalidParameterException("Unknown particle model " + particleType);
+ 	}
+ 
++	// The particle models own the reactions of the particle types, whose parameters the base class looks up
++	_reacParticleModel.clear();
++	for (IParticleModel* pm : _particles)
++		_reacParticleModel.push_back(pm->reactionSystem());
++
+ 	bool particleConfSuccess = true;
+ 	for (unsigned int parType = 0; parType < _disc.nParType; ++parType)
+ 		particleConfSuccess = _particles[parType]->configureModelDiscretization(paramProvider, helper, _disc.nComp, parType, _disc.nParType, idxr.strideColComp()) && particleConfSuccess;
+diff --git a/src/libcadet/model/UnitOperationBase.cpp b/src/libcadet/model/UnitOperationBase.cpp
+index 53029767..d64901f0 100644
+--- a/src/libcadet/model/UnitOperationBase.cpp
++++ b/src/libcadet/model/UnitOperationBase.cpp
+@@ -126,6 +126,21 @@ void UnitOperationBase::clearDynamicReactionModels() CADET_NOEXCEPT
+     _reacParticle.clear();
+ }
+ 
++/**
++ * @brief Returns the reaction systems of the particle types for the parameter lookups
++ * @details These are the reaction systems this class owns, followed by those the particle models of the
++ *          unit operation own. A unit operation searches the reactions of its bulk liquid before it hands
++ *          a lookup to this class, so these come last, and a reaction of the bulk liquid, which is
++ *          registered under particle type 0, takes precedence over one of particle type 0 with the same
++ *          parameter.
++ */
++std::vector<ReactionSystem*> UnitOperationBase::particleReactionSystems() const
++{
++	std::vector<ReactionSystem*> reactions(_reacParticle);
++	reactions.insert(reactions.end(), _reacParticleModel.begin(), _reacParticleModel.end());
++	return reactions;
++}
++
+ std::unordered_map<ParameterId, double> UnitOperationBase::getAllParameterValues() const
+ {
+ 	std::unordered_map<ParameterId, double> data;
+@@ -134,7 +149,7 @@ std::unordered_map<ParameterId, double> UnitOperationBase::getAllParameterValues
+ 
+ 	model::getAllParameterValues(data, _binding, _singleBinding);
+ 	
+-    for (ReactionSystem* rs : _reacParticle)
++    for (ReactionSystem* rs : particleReactionSystems())
+     {
+         if (rs)
+             rs->getAllParameterValues(data);
+@@ -154,7 +169,7 @@ double UnitOperationBase::getParameterDouble(const ParameterId& pId) const
+ 	if (model::getParameterDouble(pId, _binding, _singleBinding, val))
+ 		return val;
+     
+-	for (ReactionSystem* rs : _reacParticle)
++	for (ReactionSystem* rs : particleReactionSystems())
+     {
+         if (!rs)
+             continue;
+@@ -175,7 +190,7 @@ bool UnitOperationBase::hasParameter(const ParameterId& pId) const
+     if (model::hasParameter(pId, _binding, _singleBinding))
+         return true;
+     
+-    for (ReactionSystem* rs : _reacParticle)
++    for (ReactionSystem* rs : particleReactionSystems())
+     {
+         if (!rs)
+             continue;
+@@ -193,7 +208,7 @@ bool UnitOperationBase::setParameter(const ParameterId& pId, int value)
+ 
+ 	if (model::setParameter(pId, value, _binding, _singleBinding))
+ 		return true;
+-    for (ReactionSystem* rs : _reacParticle)
++    for (ReactionSystem* rs : particleReactionSystems())
+     {
+         if (rs && rs->setParameter(pId, value))
+             return true;
+@@ -216,7 +231,7 @@ bool UnitOperationBase::setParameter(const ParameterId& pId, double value)
+ 
+ 	if (model::setParameter(pId, value, _binding, _singleBinding))
+ 		return true;
+-    for (ReactionSystem* rs : _reacParticle)
++    for (ReactionSystem* rs : particleReactionSystems())
+     {
+         if (rs && rs->setParameter(pId, value))
+             return true;
+@@ -232,7 +247,7 @@ bool UnitOperationBase::setParameter(const ParameterId& pId, bool value)
+ 
+ 	if (model::setParameter(pId, value, _binding, _singleBinding))
+ 		return true;
+-    for (ReactionSystem* rs : _reacParticle)
++    for (ReactionSystem* rs : particleReactionSystems())
+     {
+         if (rs && rs->setParameter(pId, value))
+             return true;
+@@ -256,7 +271,7 @@ void UnitOperationBase::setSensitiveParameterValue(const ParameterId& pId, doubl
+ 
+ 	if (model::setSensitiveParameterValue(pId, value, _sensParams, _binding, _singleBinding))
+ 		return;
+-    for (ReactionSystem* rs : _reacParticle)
++    for (ReactionSystem* rs : particleReactionSystems())
+     {
+         if (rs && rs->setSensitiveParameterValue(pId, value, _sensParams))
+             return;
+@@ -285,7 +300,7 @@ bool UnitOperationBase::setSensitiveParameter(const ParameterId& pId, unsigned i
+ 		LOG(Debug) << "Found parameter " << pId << " in AdsorptionModel: Dir " << adDirection << " is set to " << adValue;
+ 		return true;
+ 	}
+-    for (ReactionSystem* rs : _reacParticle)
++    for (ReactionSystem* rs : particleReactionSystems())
+     {
+         if (rs && rs->setSensitiveParameter(pId, adDirection, adValue, _sensParams))
+         {
+diff --git a/src/libcadet/model/UnitOperationBase.hpp b/src/libcadet/model/UnitOperationBase.hpp
+index b180fadc..7e320a6d 100644
+--- a/src/libcadet/model/UnitOperationBase.hpp
++++ b/src/libcadet/model/UnitOperationBase.hpp
+@@ -80,12 +80,14 @@ protected:
+ 	void configureNonlinearSolver();
+ 
+ 	unsigned int maxBindingAdDirs() const CADET_NOEXCEPT;
++	std::vector<ReactionSystem*> particleReactionSystems() const;
+ 
+ 	UnitOpIdx _unitOpIdx; //!< Unit operation index
+ 	std::vector<IBindingModel*> _binding; //!< Binding model
+ 	std::vector<IExchangeModel*> _exchange; //!< Exchange model
+ 	bool _singleBinding; //!< Determines whether only a single binding model is present
+ 	std::vector<ReactionSystem*> _reacParticle; //!< Reaction systems for particle bound states
++	std::vector<ReactionSystem*> _reacParticleModel; //!< Reaction systems of the particle types that their particle models own, searched for parameters but not deleted here
+ 	bool _singleDynReaction; //!< Determines whether only a single dynamic reaction model is present
+ 
+ 	typedef std::unordered_map<ParameterId, active*> paramMap_t;
+diff --git a/src/libcadet/model/particle/ParticleModel.hpp b/src/libcadet/model/particle/ParticleModel.hpp
+index 08a18cb3..0d31258a 100644
+--- a/src/libcadet/model/particle/ParticleModel.hpp
++++ b/src/libcadet/model/particle/ParticleModel.hpp
+@@ -192,6 +192,12 @@ namespace cadet
+ 			inline bool bindingParDep() const CADET_NOEXCEPT { return _bindingParDep; }
+ 			inline const ReactionSystem* getReaction() const CADET_NOEXCEPT { return &_reaction; }
+ 
++			/**
++			 * @brief Returns the reaction system of this particle type for the parameter lookups of the unit operation
++			 * @details The particle model owns it, so the unit operation must not delete it.
++			 */
++			inline ReactionSystem* reactionSystem() CADET_NOEXCEPT { return &_reaction; }
++
+ 			/**
+ 			 * @brief Passes the external functions to the reaction models of this particle type
+ 			 * @details The unit operation passes them to the binding model itself.
