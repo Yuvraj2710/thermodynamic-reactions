@@ -877,11 +877,13 @@ def _in_proportion_to_external_function(reaction, value):
     return external
 
 
-def _column_with_pores(reaction, method):
-    """A column fed A, whose bulk liquid and pore liquid each run the reaction. With FV
-    the solver builds its lumped rate model with pores for this, with DG its general
-    column model, and the two keep the reactions of the particles in different places."""
+def _column_with_pores(reaction, method, ncomp=2):
+    """A column fed its first component, whose bulk liquid and pore liquid each run the
+    reaction. With FV the solver builds its lumped rate model with pores for this, with DG
+    its general column model, and the two keep the reactions of the particles in
+    different places."""
     flow, t_end = 4e-8, 300.0
+    zeros = [0.0] * ncomp
     discretization = {
         "FV": {"SPATIAL_METHOD": "FV", "NCOL": 20, "RECONSTRUCTION": "WENO", "GS_TYPE": 1,
                "MAX_KRYLOV": 0, "MAX_RESTARTS": 10, "SCHUR_SAFETY": 1e-8,
@@ -894,24 +896,24 @@ def _column_with_pores(reaction, method):
             "connections": {"NSWITCHES": 1, "switch_000": {
                 "SECTION": 0, "CONNECTIONS": [0, 1, -1, -1, flow, 1, 2, -1, -1, flow]}},
             "solver": {"GS_TYPE": 1, "MAX_KRYLOV": 0, "MAX_RESTARTS": 10, "SCHUR_SAFETY": 1e-8},
-            "unit_000": {"UNIT_TYPE": "INLET", "NCOMP": 2, "INLET_TYPE": "PIECEWISE_CUBIC_POLY",
-                         "sec_000": {"CONST_COEFF": [1.0, 0.0], "LIN_COEFF": [0.0, 0.0],
-                                     "QUAD_COEFF": [0.0, 0.0], "CUBE_COEFF": [0.0, 0.0]}},
+            "unit_000": {"UNIT_TYPE": "INLET", "NCOMP": ncomp, "INLET_TYPE": "PIECEWISE_CUBIC_POLY",
+                         "sec_000": {"CONST_COEFF": [1.0] + zeros[1:], "LIN_COEFF": zeros,
+                                     "QUAD_COEFF": zeros, "CUBE_COEFF": zeros}},
             "unit_001": {
-                "UNIT_TYPE": "COLUMN_MODEL_1D", "NCOMP": 2,
+                "UNIT_TYPE": "COLUMN_MODEL_1D", "NCOMP": ncomp,
                 "GEOMETRY": "AXIAL_FLOW_CYLINDER", "FORWARD_FLOW": 1,
                 "BED_LENGTH": 0.1, "CROSS_SECTION_AREA": 1e-4, "COL_POROSITY": 0.4,
-                "COL_DISPERSION": 1e-7, "INIT_C": [0.0, 0.0], "NPARTYPE": 1,
+                "COL_DISPERSION": 1e-7, "INIT_C": zeros, "NPARTYPE": 1,
                 "USE_ANALYTIC_JACOBIAN": 1, "NREAC_LIQUID": 1, "liquid_reaction_000": reaction,
                 "particle_type_000": {
                     "HAS_FILM_DIFFUSION": True, "HAS_PORE_DIFFUSION": False,
-                    "PAR_POROSITY": 0.5, "PAR_RADIUS": 4.5e-5, "FILM_DIFFUSION": [1e-5] * 2,
-                    "NBOUND": [0, 0], "INIT_CP": [0.0, 0.0],
+                    "PAR_POROSITY": 0.5, "PAR_RADIUS": 4.5e-5, "FILM_DIFFUSION": [1e-5] * ncomp,
+                    "NBOUND": [0] * ncomp, "INIT_CP": zeros,
                     "NREAC_LIQUID": 1, "liquid_reaction_000": reaction,
                 },
                 "discretization": {**discretization, "USE_ANALYTIC_JACOBIAN": 1},
             },
-            "unit_002": {"UNIT_TYPE": "OUTLET", "NCOMP": 2},
+            "unit_002": {"UNIT_TYPE": "OUTLET", "NCOMP": ncomp},
         },
         "return": {"SPLIT_COMPONENTS_DATA": 0, "SPLIT_PORTS_DATA": 0,
                    "unit_001": {"WRITE_SOLUTION_OUTLET": 1, "WRITE_SOLUTION_PARTICLE": 1}},
@@ -989,18 +991,34 @@ def test_the_external_variant_at_a_constant_value_runs_as_the_plain_model(where)
 
 # ── sensitivities of reactions among bound states ─────────────
 
-def _column_with_resin(reaction, analytic_jacobian):
-    """The column with pores, whose particles hold one bound state of each component and
-    no binding model, so that the reaction among them alone moves them."""
-    config = _column_with_pores(None, "FV")
+def _column_with_resin(reaction, analytic_jacobian=1, nbound=(1, 1), init_q=(2.0, 0.5),
+                       group="solid"):
+    """The column with pores, whose particles hold the bound states nbound counts and no
+    binding model, so that the reaction alone moves them. It runs among the bound states
+    (group "solid") or between those and the pore liquid ("cross_phase")."""
+    config = _column_with_pores(None, "FV", len(nbound))
     unit = config["model"]["unit_001"]
     del unit["NREAC_LIQUID"], unit["liquid_reaction_000"]
     unit["USE_ANALYTIC_JACOBIAN"] = analytic_jacobian
     unit["discretization"]["USE_ANALYTIC_JACOBIAN"] = analytic_jacobian
     particle = unit["particle_type_000"]
     del particle["NREAC_LIQUID"], particle["liquid_reaction_000"]
-    particle.update(NBOUND=[1, 1], INIT_CS=[2.0, 0.5], NREAC_SOLID=1, solid_reaction_000=reaction)
+    particle.update({"NBOUND": list(nbound), "INIT_CS": list(init_q),
+                     f"NREAC_{group.upper()}": 1, f"{group}_reaction_000": reaction})
     config["return"]["unit_001"].update(WRITE_SOLUTION_SOLID=1, WRITE_SENS_SOLID=1)
+    return config
+
+
+RESIN_SENSITIVITY = "/output/sensitivity/param_000/unit_001/SENS_SOLID"
+
+
+def _resin_sensitivity(config, name, comp=-1, bound=-1):
+    """Asks the column for the sensitivity of its bound states to the parameter name of
+    the reaction of its particles, at a component and bound state or at none."""
+    config["sensitivity"] = {"NSENS": 1, "SENS_METHOD": "ad1", "param_000": {
+        "SENS_UNIT": [1], "SENS_NAME": name, "SENS_COMP": [comp], "SENS_PARTYPE": [0],
+        "SENS_BOUNDPHASE": [bound], "SENS_REACTION": [0], "SENS_SECTION": [-1],
+        "SENS_ABSTOL": [1e-10], "SENS_FACTOR": [1.0]}}
     return config
 
 
@@ -1028,12 +1046,7 @@ def test_a_sensitivity_of_a_reaction_among_bound_states_agrees_with_a_central_di
     def column(kfwd):
         return _column_with_resin(_b1_to_b2(name, kfwd), analytic_jacobian)
 
-    config = column(kfwd)
-    config["sensitivity"] = {"NSENS": 1, "SENS_METHOD": "ad1", "param_000": {
-        "SENS_UNIT": [1], "SENS_NAME": name, "SENS_COMP": [-1], "SENS_PARTYPE": [0],
-        "SENS_BOUNDPHASE": [-1], "SENS_REACTION": [0], "SENS_SECTION": [-1],
-        "SENS_ABSTOL": [1e-10], "SENS_FACTOR": [1.0]}}
-    sensitivity = run_simulation(config, output="/output/sensitivity/param_000/unit_001/SENS_SOLID")
+    sensitivity = run_simulation(_resin_sensitivity(column(kfwd), name), output=RESIN_SENSITIVITY)
     h = 1e-4 * kfwd
     up, down = (run_simulation(column(kfwd + step), output="unit_001/SOLUTION_SOLID")
                 for step in (h, -h))
@@ -1042,3 +1055,37 @@ def test_a_sensitivity_of_a_reaction_among_bound_states_agrees_with_a_central_di
     scale = np.max(np.abs(reference))
     assert scale > 1e-3
     np.testing.assert_allclose(sensitivity, reference, rtol=0.0, atol=1e-6 * scale)
+
+
+@pytest.mark.parametrize("nbound, solid, sensitive", [
+    ([2, 1], [0.0, -1.0, 1.0], ("MAL_EXPONENTS_SOLID_FWD", 0, 1)),
+    ([1, 0, 1], [-1.0, 1.0], ("MAL_EXPONENTS_SOLID_BWD", 2, 0)),
+], ids=["second bound state of a component", "after a component without any"])
+def test_the_solvers_cross_phase_law_names_a_bound_state_by_its_component(nbound, solid, sensitive):
+    # A reaction among the bound states in the solver's MASS_ACTION_LAW_CROSS_PHASE. The
+    # sensitivity to the exponent of one of them is asked for by component and bound
+    # state, and agrees with a central difference. The column is the lumped rate model
+    # with pores, which looks for the parameters of the reactions of its particles.
+    name, comp, bound = sensitive
+    row = sum(nbound[:comp]) + bound
+    ncomp = len(nbound)
+
+    def column(exponent):
+        exponents = {"FWD": [max(0.0, -s) for s in solid], "BWD": [max(0.0, s) for s in solid]}
+        exponents[name.rsplit("_", 1)[1]][row] = exponent
+        return _column_with_resin({
+            "TYPE": "MASS_ACTION_LAW_CROSS_PHASE",
+            "MAL_KFWD_LIQUID": [0.0], "MAL_KBWD_LIQUID": [0.0],
+            "MAL_KFWD_SOLID": [0.05], "MAL_KBWD_SOLID": [0.02],
+            "MAL_STOICHIOMETRY_LIQUID": [0.0] * ncomp, "MAL_STOICHIOMETRY_SOLID": solid,
+            "MAL_EXPONENTS_SOLID_FWD": exponents["FWD"], "MAL_EXPONENTS_SOLID_BWD": exponents["BWD"],
+        }, nbound=nbound, init_q=[2.0 if s < 0 else 0.5 for s in solid], group="cross_phase")
+
+    sensitivity = run_simulation(_resin_sensitivity(column(1.0), name, comp, bound),
+                                 output=RESIN_SENSITIVITY)
+    h = 1e-6
+    up, down = (run_simulation(column(1.0 + step), output="unit_001/SOLUTION_SOLID")
+                for step in (h, -h))
+
+    assert np.max(np.abs(sensitivity)) > 0.05
+    np.testing.assert_allclose(sensitivity, (up - down) / (2.0 * h), rtol=0.0, atol=1e-8)

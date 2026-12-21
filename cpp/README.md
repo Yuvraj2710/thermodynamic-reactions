@@ -23,7 +23,8 @@ SOLVER=/path/to/solver-checkout
 cp src/ThermodynamicReaction.cpp "$SOLVER/src/libcadet/model/reaction/"
 git -C "$SOLVER" apply "$PWD/register-thermodynamic-reaction.patch" \
     "$PWD/pass-external-functions-to-reactions.patch" \
-    "$PWD/initialize-solid-phase-residual.patch"
+    "$PWD/initialize-solid-phase-residual.patch" \
+    "$PWD/bound-state-parameter-ids.patch"
 
 cmake --build "$SOLVER/build" --target cadet-cli
 ```
@@ -50,6 +51,13 @@ left there, derivatives by the parameters included. The solution comes out right
 parameter sensitivity of the reaction in a column with pores comes out twice the true
 value with automatic differentiation and orders of magnitude off with the analytic
 Jacobian. The patch sets that residual to zero before the binding model's turn.
+
+The fourth fixes the solver's `MASS_ACTION_LAW_CROSS_PHASE`, which names a row of its
+bound-state matrices, such as `MAL_STOICHIOMETRY_SOLID`, by the component and bound state
+it belongs to. The solver's helper for it takes the wrong component for every bound state
+but the first of its component, and for the first one of a component right after one
+without bound states, so a sensitivity to such a row is refused as an unknown parameter.
+This model maps those rows itself and runs the same without it.
 
 The paths, the build target and the binary name are the solver's own and cannot be renamed
 from this side.
@@ -309,8 +317,8 @@ already varies them over time.
   before it integrates, a misplaced reaction stops the run at the start. The check cannot
   tell the two flux calls apart when there are as many bound states as components.
 - A parameter sensitivity names a row of `THERMO_STOICHIOMETRY_SOLID` by component and bound
-  state. The model maps those to rows itself, since the solver's helper for it miscounts
-  when a component has no bound states or more than one.
+  state. The model maps those to rows itself, so that it does not depend on the fourth patch
+  above, which fixes the solver's helper for it.
 - It names a value of `THERMO_KFWD` or `THERMO_KEQ` given for each section by reaction and
   section, `SENS_REACTION` and `SENS_SECTION`. The parameter handler would count every value
   as a reaction of its own, so the model registers these itself. The reactions of a unit's
