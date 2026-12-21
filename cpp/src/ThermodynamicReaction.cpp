@@ -245,6 +245,12 @@ namespace
 	 *          @f$ \sqrt{I}/(1+\sqrt{I}) - 0.3 I @f$, extended Debye-Hueckel and SIT use
 	 *          @f$ \sqrt{I}/(1+\kappa\sqrt{I}) @f$ with @f$ \kappa = B a @f$, which SIT sets
 	 *          to 1.5. The ionic strength is passed on a molar basis.
+	 *
+	 *          A Newton step can take a state without ions, or nearly so, below zero ionic
+	 *          strength, where the square root has no value. There and at zero @f$ g @f$ takes its
+	 *          value at zero, and activityShapeDerivative already gives it no slope there. This
+	 *          also keeps automatic differentiation off the infinite slope of the square root at
+	 *          zero.
 	 * @param [in] model Activity model
 	 * @param [in] ionicStrengthMolar Ionic strength [mol/L]
 	 * @param [in] kappa Product of the Debye-Hueckel @f$ B @f$ and the ion diameter
@@ -253,6 +259,9 @@ namespace
 	template <typename T>
 	inline T activityShape(ActivityModel model, const T& ionicStrengthMolar, double kappa)
 	{
+		if (static_cast<double>(ionicStrengthMolar) <= 0.0)
+			return T(0.0);
+
 		const T sq = adSqrt(ionicStrengthMolar);
 		if (model == ActivityModel::Davies)
 			return sq / (1.0 + sq) - 0.3 * ionicStrengthMolar;
@@ -505,6 +514,7 @@ protected:
 
 	std::vector<double> _charge; //!< Charge number of each state, zero for the bound ones
 	std::vector<double> _cRef;   //!< Reference concentration of each state [mol/m^3 of its phase]
+	std::vector<double> _eqScale; //!< Factor of each reaction's rapid equilibrium constraint, the smallest reference concentration among its states [mol/m^3]
 
 	ActivityModel _activityModel;
 	std::vector<double> _dhA;     //!< Debye-Hueckel A parameter, for all sections or for each
@@ -613,6 +623,28 @@ protected:
 			const bool bound = (c >= _nLiquidRows);
 			throw InvalidParameterException(std::string(bound ? "THERMO_CREF_SOLID" : "THERMO_CREF") + " has to be positive, but element "
 				+ std::to_string(bound ? c - _nLiquidRows : c) + " is " + std::to_string(_cRef[c]));
+		}
+
+		// A rapid equilibrium is a constraint on activities, which a dilute state makes small
+		// beside the conservation rows, in mol/m^3, that consistent initialisation solves with
+		// it. Each reaction scales its constraint by the smallest reference concentration among
+		// the states it acts on, which turns a term of first order in a solute into its
+		// concentration. The factor moves no equilibrium.
+		_eqScale.assign(_stoichiometry.columns(), DefaultCRef);
+		for (int r = 0; r < _stoichiometry.columns(); ++r)
+		{
+			double smallest = 0.0;
+			for (unsigned int c = 0; c < nStates; ++c)
+			{
+				if ((_expFwd.native(c, r) == 0.0) && (_expBwd.native(c, r) == 0.0))
+					continue;
+
+				if ((smallest == 0.0) || (_cRef[c] < smallest))
+					smallest = _cRef[c];
+			}
+
+			if (smallest > 0.0)
+				_eqScale[r] = smallest;
 		}
 
 		// Across the phases one rate enters two balances, each on the volume of its own phase
@@ -1223,8 +1255,11 @@ protected:
 	/**
 	 * @brief Residual of the rapid equilibrium constraint
 	 * @details A quasi-stationary reaction contributes @f$ Q(a) - K = 0 @f$ in the scaled form
-	 *          @f$ \prod a^{e^f} - K^{-1}\prod a^{e^r} @f$ rather than a rate. The forward rate
+	 *          @f$ s (\prod a^{e^f} - K^{-1}\prod a^{e^r}) @f$ rather than a rate. The forward rate
 	 *          constant drops out, so the constraint holds regardless of how fast the reaction is.
+	 *          The factor @f$ s @f$ is the smallest reference concentration among the states of
+	 *          the reaction. Without it a dilute state leaves the constraint too small beside the
+	 *          conservation rows for consistent initialisation to meet it.
 	 */
 	template <typename StateType, typename ResidualType, typename ParamType>
 	int residualEquilibriumImpl(double t, unsigned int secIdx, const ColumnPosition& colPos,
@@ -1248,7 +1283,7 @@ protected:
 			const ResidualType fwd = powerProduct<ResidualType>(r, nStates, _expFwd, a);
 			const ResidualType bwd = powerProduct<ResidualType>(r, nStates, _expBwd, a);
 
-			res[eqIdx] = fwd - bwd / static_cast<ResidualType>(p->kEq[sec.kEqOffset + r]);
+			res[eqIdx] = _eqScale[r] * (fwd - bwd / static_cast<ResidualType>(p->kEq[sec.kEqOffset + r]));
 			++eqIdx;
 		}
 
@@ -1277,15 +1312,15 @@ protected:
 			if (!_reactionQuasistationarity[r])
 				continue;
 
-			// The constraint is the flux scaled by 1/k^f, so the same gradient applies with
-			// a unit forward and an inverse equilibrium coefficient.
+			// The constraint is the flux scaled by s/k^f, so the same gradient applies with
+			// a unit forward and an inverse equilibrium coefficient, times s.
 			fluxGradient(grad, r, nStates, activity, gamma, dShape, sec.dhA,
 				1.0, 1.0 / static_cast<double>(p->kEq[sec.kEqOffset + r]), scratch);
 
 			RowIterator curJac = jac + eqIdx;
 			const unsigned int row = eqRowOffset + eqIdx;
 			for (unsigned int col = 0; col < nStates; ++col)
-				curJac[static_cast<int>(col) - static_cast<int>(row)] += grad[col];
+				curJac[static_cast<int>(col) - static_cast<int>(row)] += _eqScale[r] * grad[col];
 
 			++eqIdx;
 		}
