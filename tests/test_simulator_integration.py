@@ -439,6 +439,70 @@ def test_a_reaction_among_bound_states_relaxes_at_its_first_order_rate():
     assert np.max(np.abs(c - c[0])) < 1e-12
 
 
+# A reaction of the solver's own between two bound states, a and b, on a particle type with
+# fewer bound states than components and on one with more. In a solid reaction group the
+# rows of its matrices are the bound states.
+SOLID_GROUP_CASES = pytest.mark.parametrize("nbound, init_q, a, b", [
+    ([1, 1, 0], [1.5, 0.25], 0, 1),
+    ([2, 1], [0.4, 1.5, 0.25], 1, 2),
+], ids=["fewer bound states than components", "more bound states than components"])
+
+
+def _between(nbound, a, b, value_a=-1.0, value_b=1.0):
+    """A row for each bound state, value_a in that of a and value_b in that of b."""
+    row = [0.0] * sum(nbound)
+    row[a], row[b] = value_a, value_b
+    return row
+
+
+@SOLID_GROUP_CASES
+@pytest.mark.parametrize("analytic_jacobian", [1, 0], ids=["analytic Jacobian", "AD Jacobian"])
+def test_the_solvers_mass_action_law_takes_a_row_per_bound_state_in_a_solid_group(
+        nbound, init_q, a, b, analytic_jacobian):
+    # q_a relaxes at kf + kb onto the share kb / (kf + kb) of q_a + q_b, and nothing
+    # else moves.
+    kf, kb = 0.5, 0.2
+    reaction = {"TYPE": "MASS_ACTION_LAW", "MAL_KFWD": [kf], "MAL_KBWD": [kb],
+                "MAL_STOICHIOMETRY": _between(nbound, a, b)}
+    config = _tank_with_resin([2.0, 0.5, 1.0][:len(nbound)], nbound, init_q, "solid", reaction,
+                              analytic_jacobian)
+    c, q, _, _ = run_simulation(config, output=TANK_OUTPUT)
+
+    t = np.linspace(0.0, T_END, N_TIMES)
+    total = init_q[a] + init_q[b]
+    end = kb / (kf + kb) * total
+    assert np.max(np.abs(q[:, a] - (end + (init_q[a] - end) * np.exp(-(kf + kb) * t)))) < 1e-8
+    assert np.max(np.abs(q[:, a] + q[:, b] - total)) < 1e-12
+    others = [k for k in range(len(init_q)) if k not in (a, b)]
+    assert np.max(np.abs(q[:, others] - q[0, others]), initial=0.0) < 1e-12
+    assert np.max(np.abs(c - c[0])) < 1e-12
+
+
+@SOLID_GROUP_CASES
+@pytest.mark.parametrize("analytic_jacobian", [1, 0], ids=["analytic Jacobian", "AD Jacobian"])
+def test_the_solvers_michaelis_menten_takes_a_row_per_bound_state_in_a_solid_group(
+        nbound, init_q, a, b, analytic_jacobian):
+    # The substrate q_a turns into q_b at vmax q_a / (Km + q_a), whose exact integral is
+    # Km ln(q_a(0) / q_a) + q_a(0) - q_a = vmax t, and nothing else moves.
+    vmax, km = 0.1, 0.8
+    reaction = {"TYPE": "MICHAELIS_MENTEN", "MM_VMAX": [vmax],
+                "MM_KMM": _between(nbound, a, b, km, 0.0),
+                "MM_STOICHIOMETRY": _between(nbound, a, b)}
+    config = _tank_with_resin([2.0, 0.5, 1.0][:len(nbound)], nbound, init_q, "solid", reaction,
+                              analytic_jacobian)
+    c, q, _, _ = run_simulation(config, output=TANK_OUTPUT)
+
+    t = np.linspace(0.0, T_END, N_TIMES)
+    substrate = q[:, a]
+    assert substrate[-1] < 0.5 * init_q[a]
+    integral = km * np.log(init_q[a] / substrate) + init_q[a] - substrate
+    assert np.max(np.abs(integral - vmax * t)) < 1e-7
+    assert np.max(np.abs(q[:, a] + q[:, b] - init_q[a] - init_q[b])) < 1e-12
+    others = [k for k in range(len(init_q)) if k not in (a, b)]
+    assert np.max(np.abs(q[:, others] - q[0, others]), initial=0.0) < 1e-12
+    assert np.max(np.abs(c - c[0])) < 1e-12
+
+
 EXCHANGE_BOUND = ["RNa", "R2Ca"]
 EXCHANGE_CASES = pytest.mark.parametrize("activity, start", [
     (rx.ActivityCoefficientDavies(),
@@ -1089,6 +1153,35 @@ def test_the_solvers_cross_phase_law_names_a_bound_state_by_its_component(nbound
                                  output=RESIN_SENSITIVITY)
     h = 1e-6
     up, down = (run_simulation(column(1.0 + step), output="unit_001/SOLUTION_SOLID")
+                for step in (h, -h))
+
+    assert np.max(np.abs(sensitivity)) > 0.05
+    np.testing.assert_allclose(sensitivity, (up - down) / (2.0 * h), rtol=0.0, atol=1e-8)
+
+
+@pytest.mark.parametrize("name, reaction, comp, bound", [
+    ("MAL_EXPONENTS_FWD", {"TYPE": "MASS_ACTION_LAW", "MAL_KFWD": [0.05], "MAL_KBWD": [0.02],
+                           "MAL_STOICHIOMETRY": [0.0, -1.0, 1.0],
+                           "MAL_EXPONENTS_FWD": [0.0, 1.0, 0.0]}, 0, 1),
+    ("MM_KMM", {"TYPE": "MICHAELIS_MENTEN", "MM_VMAX": [0.01], "MM_KMM": [0.0, 0.8, 0.0],
+                "MM_STOICHIOMETRY": [0.0, -1.0, 1.0]}, 1, -1),
+], ids=["mass action law, by component and bound state", "Michaelis-Menten, by its row"])
+def test_a_sensitivity_names_a_row_of_the_solvers_laws_in_a_solid_group(name, reaction, comp, bound):
+    # The reaction runs in a solid group from the second bound state of component 0 to the
+    # bound state of component 1. MASS_ACTION_LAW names that row by its component and bound
+    # state, as MASS_ACTION_LAW_CROSS_PHASE does, and MICHAELIS_MENTEN, whose parameters
+    # per state know no bound states, by its index among them. Either way the sensitivity
+    # agrees with a central difference.
+    def column(value):
+        changed = dict(reaction)
+        changed[name] = [value if row == 1 else x for row, x in enumerate(reaction[name])]
+        return _column_with_resin(changed, nbound=[2, 1], init_q=[0.4, 1.5, 0.25])
+
+    start = reaction[name][1]
+    sensitivity = run_simulation(_resin_sensitivity(column(start), name, comp, bound),
+                                 output=RESIN_SENSITIVITY)
+    h = 1e-6
+    up, down = (run_simulation(column(start + step), output="unit_001/SOLUTION_SOLID")
                 for step in (h, -h))
 
     assert np.max(np.abs(sensitivity)) > 0.05
