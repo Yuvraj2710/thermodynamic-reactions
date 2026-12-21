@@ -29,6 +29,12 @@ git -C "$SOLVER" apply "$PWD/register-thermodynamic-reaction.patch" \
 cmake --build "$SOLVER/build" --target cadet-cli
 ```
 
+The patches are made against the solver's `master` at `e4f5c6a3` (2026-12-16). The solver
+reorganised the sources of its unit operations on 2026-12-11 and renamed its unit types and
+several input fields on 2026-12-15, so an older checkout does not take these patches, and
+the configurations here use the new names: `COLUMN`, `STIRRED_TANK`,
+`GEOMETRY = "CYLINDER"` and `FLOW_DIRECTION`.
+
 The first patch makes the two registration edits the solver requires for any new reaction model:
 
 | File | Change |
@@ -149,18 +155,20 @@ is not available everywhere:
 
 | Unit operation | Rapid equilibrium |
 |----------------|-------------------|
-| `CSTR` | yes; consistent initialisation equilibrates `INIT_C` itself |
-| `COLUMN_MODEL_1D`, FV with `FV_ARROW_HEAD_OPTIMIZATION = 0` | yes, but `INIT_C` must already be at equilibrium |
-| `COLUMN_MODEL_1D`, DG | yes, but `INIT_C` must already be at equilibrium |
-| other column models | rejected at setup |
+| `STIRRED_TANK` | yes; consistent initialisation equilibrates `INIT_C` itself |
+| `COLUMN` without particles, FV or DG | yes, but `INIT_C` must already be at equilibrium |
+| `COLUMN` with particles, DG, or FV with `FV_ARROW_HEAD_OPTIMIZATION = 0` | yes, but `INIT_C` must already be at equilibrium |
+| `COLUMN` with particles, FV with the arrow-head optimisation on | rejected at setup |
 
-With FV and the arrow-head optimisation left on, `COLUMN_MODEL_1D` is routed to an older
-column class that rejects the reaction, so the switch has to be set explicitly. DG needs no
-switch: `SPATIAL_METHOD = "DG"` with `POLYDEG` and `NELEM` in the `discretization` group.
+With particles, FV with the arrow-head optimisation on, its default, selects a specialised
+unit that rejects the reaction, so the switch has to be set to 0 there. DG needs no switch:
+`SPATIAL_METHOD = "DG"` with `POLYDEG` and `NELEM` in the `discretization` group. Other
+units, such as two-dimensional columns and the multichannel model, were not checked.
 
 In the column, an `INIT_C` off equilibrium makes the integrator fail at `t = 0` with either
-discretisation, even with full consistent initialisation; the CSTR recovers from the same
-state. A step in temperature puts the column off its new equilibrium in the same way. The
+discretisation, even with full consistent initialisation; the stirred tank recovers from the
+same state. A step in temperature does not upset the column that way: at the step its
+consistent initialisation moves the state onto the new equilibrium, as the tank's does. The
 feed is not affected and may be off equilibrium, since the column equilibrates what flows
 in. Compute `INIT_C` with `reactions.solve_equilibrium`, as
 [`examples/column_salt_gradient.py`](../examples/column_salt_gradient.py) does. That
@@ -248,7 +256,7 @@ particle["cross_phase_reaction_000"] = {
 sites per liquid volume; `to_simulator_reaction(model, bound=["RNa", "R2Ca"],
 phase_ratio=3.0)` writes the group from it.
 
-In `COLUMN_MODEL_1D` with FV and the arrow-head optimisation on, the default for FV, any
+In a `COLUMN` with FV and the arrow-head optimisation on, the default for FV, any
 reaction of bound states, the solver's own `MASS_ACTION_LAW` included, makes a run several
 times slower with the analytic Jacobian than with automatic differentiation. With
 `FV_ARROW_HEAD_OPTIMIZATION = 0` both take the same time.
@@ -281,10 +289,8 @@ reaches the first section they lack. `to_simulator_reaction(model, T=[T_0, T_1, 
 writes them all, each section's at its own temperature.
 
 With rapid equilibrium the state is off the new equilibrium when the temperature steps. The
-CSTR's consistent initialisation moves it there as the section starts. A column's does not,
-and the integrator fails at the step, as it does at `t = 0` from an `INIT_C` off
-equilibrium. In a column, make the reactions a step shifts kinetic, with a large
-`THERMO_KFWD`, which relaxes onto the same equilibrium.
+consistent initialisation of the stirred tank, and of the column, moves it there as the
+section starts.
 
 `EXT_THERMODYNAMIC_REACTION` takes one value per reaction, since its external function
 already varies them over time.

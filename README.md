@@ -367,9 +367,8 @@ and handed over as plain numbers, which keeps one tested implementation of the
 thermodynamics instead of a second one in C++. The temperature can still change from one
 section of the simulation to the next: with one temperature per section,
 `T=[298.15, 310.0]`, each section takes `K`, `k_f` and the activity coefficients at its
-own. In a column only kinetic reactions follow such a step. See
-[`cpp/README.md`][cpp-readme] for why, the build steps, the full field reference and the
-Jacobian derivation.
+own. See [`cpp/README.md`][cpp-readme] for the build steps, the full field reference and
+the Jacobian derivation.
 
 Where a construct has no equivalent in the solver — an irreversible reaction, a
 Michaelis-Menten rate law, a custom rate law or activity model — the export raises and
@@ -398,8 +397,8 @@ above where it started. Davies follows SIT to within 0.02 up to its limit of abo
 then overshoots: by the end it is 0.08 above SIT and past even the ideal value. With ideal
 activities the same column shows no salt effect at all.
 
-Rapid equilibrium in a column needs `COLUMN_MODEL_1D` and an initial state already at
-equilibrium; [`cpp/README.md`][cpp-rapid-equilibrium] has the details. The column is
+Rapid equilibrium in a column needs an initial state already at equilibrium;
+[`cpp/README.md`][cpp-rapid-equilibrium] has the details. The column is
 discretised with finite volumes, or with `--method DG` by discontinuous Galerkin: both take
 about a second per activity model and differ by about 7e-5 in p[H], the error of the 100
 finite-volume cells.
@@ -505,7 +504,7 @@ reactions are added.
 
 ## Validation
 
-510 tests, including the reference cases:
+511 tests, including the reference cases:
 
 - `K = 4` with 1000 mol/m³ of A gives exactly 200/800
 - Davies `gamma(H+)` at `I = 150 mM`, 25 °C is 0.7600
