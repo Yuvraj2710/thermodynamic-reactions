@@ -393,6 +393,35 @@ def test_davies_follows_sit_in_the_column_example_only_within_its_range():
     assert np.ptp(ideal) < 1e-12
 
 
+@pytest.mark.parametrize("activity", ["IDEAL", "DAVIES"])
+def test_the_analytic_jacobian_keeps_a_reactant_that_dips_below_zero(activity):
+    # A + B <-> C with A fed into a bed of B. DG overshoots at the front of A and takes
+    # it to about -1 % of the feed. The rate keeps A as it is there, but the analytic
+    # Jacobian took it as zero and lost the derivative of the forward rate by B, which
+    # moved its run 2.5e-10 away from the run with AD. Now the two agree to 1e-13.
+    reaction = _thermo(THERMO_KFWD=[1.0], THERMO_KEQ=[4.0],
+                       THERMO_STOICHIOMETRY=[-1.0, -1.0, 1.0], THERMO_CREF=[1.0, 1.0, 1.0],
+                       THERMO_ACTIVITY_MODEL=activity)
+    if activity == "DAVIES":
+        reaction.update(THERMO_CHARGE=[1.0, -1.0, 0.0], THERMO_IONIC_STRENGTH_BG=150.0)
+
+    def column(analytic_jacobian):
+        config = _column_with_pores(reaction, "DG", ncomp=3)
+        unit = config["model"]["unit_001"]
+        unit["INIT_C"] = unit["particle_type_000"]["INIT_CP"] = [0.0, 1.0, 0.0]
+        unit["USE_ANALYTIC_JACOBIAN"] = analytic_jacobian
+        unit["discretization"]["USE_ANALYTIC_JACOBIAN"] = analytic_jacobian
+        return config
+
+    analytic, autodiff = (run_simulation(column(analytic_jacobian), output=(
+        "unit_001/SOLUTION_OUTLET", "unit_001/SOLUTION_PARTICLE"))
+        for analytic_jacobian in (1, 0))
+
+    assert np.min(autodiff[1][..., 0]) < -1e-3
+    for a, b in zip(analytic, autodiff):
+        np.testing.assert_allclose(a, b, rtol=0.0, atol=2e-12)
+
+
 # ── rapid equilibrium from an empty or a dilute start ─────────
 
 def _buffer_equilibrium(column, model, start):
