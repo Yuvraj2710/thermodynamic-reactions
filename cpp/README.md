@@ -26,7 +26,8 @@ git -C "$SOLVER" apply "$PWD/register-thermodynamic-reaction.patch" \
     "$PWD/initialize-solid-phase-residual.patch" \
     "$PWD/bound-state-parameter-ids.patch" \
     "$PWD/solid-reaction-group-sizes.patch" \
-    "$PWD/particle-reaction-parameters.patch"
+    "$PWD/particle-reaction-parameters.patch" \
+    "$PWD/ad-directions-for-rapid-equilibrium.patch"
 
 cmake --build "$SOLVER/build" --target cadet-cli
 ```
@@ -91,6 +92,15 @@ parameter. Only FV with the arrow-head optimisation on found it. The patch has t
 class of the solver's unit operations search those reactions as well, after the
 reactions of the unit's own liquid. Everything but these sensitivities runs the same
 without it.
+
+The seventh fixes the AD Jacobian of a `COLUMN` with a rapid equilibrium in its liquid,
+the solver's own `MASS_ACTION_LAW` included, with DG or with FV and
+`FV_ARROW_HEAD_OPTIMIZATION = 0`. The conserved moiety rows of a rapid equilibrium widen
+the band of the bulk Jacobian, and with it the AD directions that seed it, but the column
+counted those directions before it configured its reactions, and so seeded the band with
+too few. The integrator then failed with `IDA_CONV_FAIL`, at `t = 0` from a state at
+equilibrium. The patch counts them again once the reactions are configured. The
+analytic Jacobian runs the same without it.
 
 The paths, the build target and the binary name are the solver's own and cannot be renamed
 from this side.
@@ -208,12 +218,10 @@ below zero counts as zero. [`examples/column_salt_gradient.py`](../examples/colu
 runs with FV (100 cells) or, given `--method DG`, with DG (degree 4 on 20 elements); both
 take about a second per activity model and differ by about 7e-5 in p[H].
 
-Three cases still fail in the solver, with its own `MASS_ACTION_LAW` as well:
+Two cases still fail in the solver, with its own `MASS_ACTION_LAW` as well:
 
 - With DG, a feed that carries the reacting species into a bed with none or very little of
   them fails soon after the start. FV runs it.
-- A column fails at `t = 0` when its Jacobian comes from AD, with
-  `USE_ANALYTIC_JACOBIAN = 0` in `discretization`. The analytic Jacobian runs.
 - With water and its autoionization among the reactions, the solver's default consistency
   solver does not bring an `INIT_C` off equilibrium onto it, and the integrator fails at
   `t = 0`. `SOLVER_NAME = "ATRN_RES"` in a `consistency_solver` group does, placed in the
