@@ -220,8 +220,15 @@ take about a second per activity model and differ by about 7e-5 in p[H].
 
 Two cases still fail in the solver, with its own `MASS_ACTION_LAW` as well:
 
-- With DG, a feed that carries the reacting species into a bed with none or very little of
-  them fails soon after the start. FV runs it.
+- With DG of degree 2 or more, a feed that carries the reacting species into a bed with
+  none or little of them fails soon after the start. DG overshoots around a front it does
+  not resolve, and ahead of this one that takes the totals the reaction conserves below
+  zero. Past a margin set by the equilibrium constant, a reaction with more than one
+  reactant or product has no equilibrium for such totals. A kinetic reaction runs away
+  there instead, since the product of two concentrations below zero is positive, so a
+  large `THERMO_KFWD` does not help. In the salt-gradient example this fails from a bed
+  that holds a hundredth of the feed, but not from one that holds a tenth. FV runs it, and
+  so does DG of degree 1 (`POLYDEG = 1`), with 50 elements in about the time FV takes.
 - With water and its autoionization among the reactions, the solver's default consistency
   solver does not bring an `INIT_C` off equilibrium onto it, and the integrator fails at
   `t = 0`. `SOLVER_NAME = "ATRN_RES"` in a `consistency_solver` group does, placed in the
