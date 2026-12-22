@@ -185,6 +185,26 @@ def test_reproduces_mass_action_law_exactly():
     assert c_a + c_b == pytest.approx(1.0, abs=1e-8)
 
 
+@pytest.mark.parametrize("stoichiometry, kf, kr, names", [
+    ("A <-> B", 2.0, 0.5, ["A", "B"]),
+    ("A <-> B + C", 0.5, 0.01, ["A", "B", "C"]),
+], ids=["first order both ways", "second order backward"])
+def test_an_exported_mass_action_reaction_runs_as_the_python_one(stoichiometry, kf, kr, names):
+    # The solver takes the rate in activities c / c°, the Python mass action in
+    # concentrations. Exported with k_f and k_r unscaled, A <-> B went 1000 times too
+    # slowly, ending at A = 9.61 instead of 2 from 10, and A <-> B + C came to rest
+    # elsewhere, at A = 9.90 instead of 1.46.
+    model = rx.ReactionModel([rx.Component(name) for name in names],
+                             [rx.MassActionReaction(stoichiometry, kf=kf, kr=kr)])
+    start = {name: (10.0 if name == "A" else 0.0) for name in names}
+    out = run_simulation(_batch_cstr(len(names), list(start.values()),
+                                     rx.to_simulator_reaction(model)))
+
+    expected = rx.simulate(model, start, (0.0, T_END), n_points=N_TIMES, rtol=1e-12, atol=1e-14)
+    assert np.ptp(out[:, 0]) > 5.0
+    np.testing.assert_allclose(out, expected.y.T, rtol=0.0, atol=1e-8)
+
+
 def test_equal_charges_cancel_the_activity_correction():
     # For a 1:1 reaction between equally charged species the activity
     # coefficients cancel, so the ratio stays at K even at high ionic strength.

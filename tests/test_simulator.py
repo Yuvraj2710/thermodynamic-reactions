@@ -104,12 +104,24 @@ def test_mixed_modes_map_per_reaction():
     assert config["IS_KINETIC"] == [1, 0]
 
 
-def test_mass_action_reaction_converts_to_an_equilibrium_constant():
-    A, B = Component("A"), Component("B")
-    model = ReactionModel([A, B], [MassActionReaction("A <-> B", kf=2.0, kr=0.5)])
+def test_mass_action_reaction_converts_to_activities():
+    # The solver takes the rate in activities c / c°, with c° = 1000 mol/m^3 for a
+    # solute, so k_f takes c°^1 from A and k_r c°^2 from B and C.
+    A, B, C = Component("A"), Component("B"), Component("C")
+    model = ReactionModel([A, B, C], [MassActionReaction("A <-> B + C", kf=0.5, kr=0.01)])
     config = to_simulator_reaction(model)
-    assert config["THERMO_KFWD"][0] == pytest.approx(2.0)
-    assert config["THERMO_KEQ"][0] == pytest.approx(4.0)
+    assert config["THERMO_KFWD"][0] == pytest.approx(0.5 * 1000.0, rel=1e-15)
+    assert config["THERMO_KEQ"][0] == pytest.approx(0.5 / 0.01 / 1000.0, rel=1e-15)
+
+
+def test_mass_action_reaction_is_rejected_under_a_non_ideal_activity_model():
+    # The Python mass action takes concentrations, and the solver would correct it by
+    # activity coefficients that the Python model never applies.
+    A, B = Component("A", charge=1), Component("B", charge=1)
+    model = ReactionModel([A, B], [MassActionReaction("A <-> B", kf=2.0, kr=0.5)],
+                          activity_coefficient=ActivityCoefficientDavies())
+    with pytest.raises(ValueError, match="ActivityCoefficientIdeal"):
+        to_simulator_reaction(model)
 
 
 def test_irreversible_mass_action_is_rejected_with_an_explanation():
