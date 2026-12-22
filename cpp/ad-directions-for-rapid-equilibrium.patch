@@ -1,0 +1,17 @@
+diff --git a/src/libcadet/model/ColumnModel1D.cpp b/src/libcadet/model/ColumnModel1D.cpp
+index 7c175019..520a0441 100644
+--- a/src/libcadet/model/ColumnModel1D.cpp
++++ b/src/libcadet/model/ColumnModel1D.cpp
+@@ -628,6 +628,12 @@ bool ColumnModel1D<ConvDispOperator>::configure(IParameterProvider& paramProvide
+ 
+ 	setJacobianPattern(_globalJac, 0, hasBulkReaction);
+ 	resizeConservedMoietyJacobianBuffer();
++
++	// A rapid equilibrium of the liquid widens the band of the bulk Jacobian by its conserved moiety
++	// rows, and with it the AD directions that seed it. The reactions are configured only now, after
++	// configureModelDiscretization() counted those directions.
++	useAnalyticJacobian(_analyticJac);
++
+ 	_globalJacDisc = _globalJac;
+ 	// the solver repetitively solves the linear system with a static pattern of the jacobian (set above).
+ 	// The goal of analyzePattern() is to reorder the nonzero elements of the matrix, such that the factorization step creates less fill-in
