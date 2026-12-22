@@ -413,16 +413,21 @@ def test_davies_follows_sit_in_the_column_example_only_within_its_range():
     assert np.ptp(ideal) < 1e-12
 
 
-@pytest.mark.parametrize("activity", ["IDEAL", "DAVIES"])
-def test_the_analytic_jacobian_keeps_a_reactant_that_dips_below_zero(activity):
+@pytest.mark.parametrize("law", ["IDEAL", "DAVIES", "MASS_ACTION_LAW"])
+def test_the_analytic_jacobian_keeps_a_reactant_that_dips_below_zero(law):
     # A + B <-> C with A fed into a bed of B. DG overshoots at the front of A and takes
     # it to about -1 % of the feed. The rate keeps A as it is there, but the analytic
     # Jacobian took it as zero and lost the derivative of the forward rate by B, which
-    # moved its run 2.5e-10 away from the run with AD. Now the two agree to 1e-13.
-    reaction = _thermo(THERMO_KFWD=[1.0], THERMO_KEQ=[4.0],
-                       THERMO_STOICHIOMETRY=[-1.0, -1.0, 1.0], THERMO_CREF=[1.0, 1.0, 1.0],
-                       THERMO_ACTIVITY_MODEL=activity)
-    if activity == "DAVIES":
+    # moved its run 2.5e-10 away from the run with AD. The solver's own MASS_ACTION_LAW
+    # did the same, 3.2e-10 away, until the eighth patch. Now the two agree to 1e-13.
+    if law == "MASS_ACTION_LAW":
+        reaction = {"TYPE": "MASS_ACTION_LAW", "MAL_KFWD": [1.0], "MAL_KBWD": [0.25],
+                    "MAL_STOICHIOMETRY": [-1.0, -1.0, 1.0]}
+    else:
+        reaction = _thermo(THERMO_KFWD=[1.0], THERMO_KEQ=[4.0],
+                           THERMO_STOICHIOMETRY=[-1.0, -1.0, 1.0], THERMO_CREF=[1.0, 1.0, 1.0],
+                           THERMO_ACTIVITY_MODEL=law)
+    if law == "DAVIES":
         reaction.update(THERMO_CHARGE=[1.0, -1.0, 0.0], THERMO_IONIC_STRENGTH_BG=150.0)
 
     def column(analytic_jacobian):

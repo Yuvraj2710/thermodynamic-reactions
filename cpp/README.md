@@ -27,7 +27,8 @@ git -C "$SOLVER" apply "$PWD/register-thermodynamic-reaction.patch" \
     "$PWD/bound-state-parameter-ids.patch" \
     "$PWD/solid-reaction-group-sizes.patch" \
     "$PWD/particle-reaction-parameters.patch" \
-    "$PWD/ad-directions-for-rapid-equilibrium.patch"
+    "$PWD/ad-directions-for-rapid-equilibrium.patch" \
+    "$PWD/mass-action-law-gradient.patch"
 
 cmake --build "$SOLVER/build" --target cadet-cli
 ```
@@ -101,6 +102,14 @@ counted those directions before it configured its reactions, and so seeded the b
 too few. The integrator then failed with `IDA_CONV_FAIL`, at `t = 0` from a state at
 equilibrium. The patch counts them again once the reactions are configured. The
 analytic Jacobian runs the same without it.
+
+The eighth fixes the analytic Jacobian of the solver's `MASS_ACTION_LAW`. Its rate keeps a
+concentration at or below zero with exponent 1 as it is, as this model does, but its
+Jacobian took that concentration as zero, and so dropped the derivatives of the term by
+the other species. Only a discretisation that overshoots takes a concentration below
+zero, such as DG at a front: in a column fed A into a bed of B, with `A + B <-> C`, the
+runs with the analytic Jacobian and with AD ended 3.2e-10 apart. This model runs the same
+without it.
 
 The paths, the build target and the binary name are the solver's own and cannot be renamed
 from this side.
