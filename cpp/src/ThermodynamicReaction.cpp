@@ -291,9 +291,10 @@ namespace
 
 	/**
 	 * @brief Gradient of a power product with respect to its own factors
-	 * @details Fills @p grad with @f$ \partial_{a_k} \prod_i a_i^{e_i} @f$. Zero factors are
-	 *          handled the same way as in the mass action law model: a vanishing factor with
-	 *          unit exponent still contributes a finite derivative, a higher exponent does not.
+	 * @details Fills @p grad with @f$ \partial_{a_k} \prod_i a_i^{e_i} @f$ of the product as
+	 *          powerProduct evaluates it. A factor at or below zero with unit exponent enters
+	 *          with its value, negative or not, and keeps a finite derivative. With any other
+	 *          exponent such a factor makes the product vanish, and its gradient with it.
 	 * @param [out] grad Gradient, of size @p nStates
 	 * @param [in] r Index of the reaction
 	 * @param [in] nStates Number of states
@@ -312,7 +313,7 @@ namespace
 				continue;
 
 			const double e = static_cast<double>(exponents.native(c, r));
-			const double v = (a[c] > 0.0) ? std::pow(a[c], e) : 0.0;
+			const double v = (a[c] > 0.0) ? std::pow(a[c], e) : ((e == 1.0) ? a[c] : 0.0);
 
 			for (unsigned int j = 0; j < c; ++j)
 				grad[j] *= v;
