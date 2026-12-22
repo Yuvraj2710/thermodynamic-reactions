@@ -1,0 +1,16 @@
+diff --git a/src/libcadet/model/reaction/MassActionLawReaction.cpp b/src/libcadet/model/reaction/MassActionLawReaction.cpp
+index 88dc1e99..54605211 100644
+--- a/src/libcadet/model/reaction/MassActionLawReaction.cpp
++++ b/src/libcadet/model/reaction/MassActionLawReaction.cpp
+@@ -174,7 +174,11 @@ namespace
+ 			{
+ 				const double exponentValue = static_cast<double>(exponents.native(c, r));
++				// The rate keeps a concentration at or below zero with unit exponent as it is,
++				// so the derivatives by the other species keep it as a factor
+ 				double v  = 0.0;
+ 				if (static_cast<double>(y[c]) > 0.0)
+ 					v = pow(y[c], exponentValue);
++				else if (exponentValue == 1.0)
++					v = y[c];
+ 
+ 				for (unsigned int j = 0; j < c; ++j)
