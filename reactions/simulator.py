@@ -110,8 +110,25 @@ def to_simulator_reaction(model: ReactionModel,
         _check_bound_species(model, solid)
 
     k_fwd, k_eq, is_kinetic = [], [], []
+    liquid_rows = [model.species_index[name] for name in liquid]
     for rxn in model.reactions:
         kf, keq = zip(*(_rate_and_equilibrium(rxn, T_section) for T_section in temperatures))
+        if isinstance(rxn, MassActionReaction):
+            # The solver takes the rate in activities, k_f prod (c / c°)^e, and the
+            # Python mass action in concentrations, k_f prod c^e. Both agree with
+            # k_f prod c°^e_f in place of k_f and k_r prod c°^e_b in place of k_r.
+            participates = (rxn.exponents_fwd + rxn.exponents_bwd)[liquid_rows] != 0.0
+            if np.any(participates) and not isinstance(model.activity_model, ActivityCoefficientIdeal):
+                raise ValueError(
+                    f"Reaction {rxn.stoichiometry_str!r} is a MassActionReaction, whose rate "
+                    "takes concentrations, but the solver corrects every rate by the activity "
+                    f"coefficients of {type(model.activity_model).__name__}. Give the model "
+                    "ActivityCoefficientIdeal, or make the reaction a ThermodynamicReaction."
+                )
+            scale_fwd = float(np.prod(model.c_refs ** rxn.exponents_fwd))
+            scale_bwd = float(np.prod(model.c_refs ** rxn.exponents_bwd))
+            kf = tuple(k * scale_fwd for k in kf)
+            keq = tuple(k * scale_fwd / scale_bwd for k in keq)
         if solid and rxn.mode == "equil":
             raise ValueError(
                 f"Reaction {rxn.stoichiometry_str!r} has mode='equil', but the solver imposes "

@@ -350,6 +350,12 @@ unit["liquid_reaction_000"] = rx.to_simulator_reaction(model, T=310.0)
 
 Component order in the solver's unit operation must match `model.species_names`.
 
+The model in `cpp/` takes every rate in activities, `c/c°`, so a `MassActionReaction`,
+whose rate takes concentrations, goes over with `k_f` times `c°` to the power of each forward
+exponent and `k_r` the same with the backward ones. Its rate is then the same in the solver.
+It goes over only under `ActivityCoefficientIdeal`, since the solver would correct its rate
+by activity coefficients the Python model never applies.
+
 Species on a resin, such as the sites of an ion exchanger, are bound states of a particle
 type instead. Name them in `bound`, and give `phase_ratio`, the liquid volume per solid
 volume, which is `ε_p/(1 − ε_p)` in the pores of a particle:
@@ -512,7 +518,7 @@ reactions are added.
 
 ## Validation
 
-561 tests, including the reference cases:
+564 tests, including the reference cases:
 
 - `K = 4` with 1000 mol/m³ of A gives exactly 200/800
 - Davies `gamma(H+)` at `I = 150 mM`, 25 °C is 0.7600
