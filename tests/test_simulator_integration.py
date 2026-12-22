@@ -476,20 +476,26 @@ def test_the_tank_equilibrates_a_dilute_start(dilution, analytic_jacobian):
 @pytest.mark.parametrize("analytic_jacobian", [1, 0], ids=["analytic", "AD"])
 @pytest.mark.parametrize("start", ["empty", "1e-10 of each", "a millionth of the feed",
                                    "a thousandth of the feed"])
-def test_the_column_equilibrates_an_empty_or_a_dilute_start(start, analytic_jacobian):
+@pytest.mark.parametrize("discretization", [("FV", {}), ("DG", {"POLYDEG": 1, "NELEM": 50})],
+                         ids=["FV", "DG of degree 1"])
+def test_the_column_equilibrates_an_empty_or_a_dilute_start(discretization, start, analytic_jacobian):
     # From an empty bed a Newton step took the ionic strength below zero, where the
     # square root of Davies has no value, and from a dilute one consistent
     # initialisation could not meet the equilibrium. Either way the integrator failed
     # at t = 0. Now the first outlet is the start at equilibrium, and the buffer
-    # flushes the column in its five residence times. FV discretises it, as DG fails
-    # on such a bed, in the solver, with its own MASS_ACTION_LAW as well.
+    # flushes the column in its five residence times. DG of a higher degree overshoots
+    # around the front of the feed, which takes the totals the reaction conserves below
+    # zero ahead of it. Past a margin set by Ka the equilibrium has no solution there,
+    # and the integrator fails within 0.1 s, with the solver's own MASS_ACTION_LAW too.
+    method, settings = discretization
     column = _column_example()
     model = column.build_model(column.ACTIVITY["Davies"])
     c_feed = column.feed(model)
     init = {"empty": 0.0 * c_feed, "1e-10 of each": np.full(len(c_feed), 1e-10),
             "a millionth of the feed": 1e-6 * c_feed, "a thousandth of the feed": 1e-3 * c_feed}[start]
-    config = column.column_config(model, c_feed, "FV")
+    config = column.column_config(model, c_feed, method)
     config["model"]["unit_001"]["INIT_C"] = init.tolist()
+    config["model"]["unit_001"]["discretization"].update(settings)
     config["model"]["unit_001"]["discretization"]["USE_ANALYTIC_JACOBIAN"] = analytic_jacobian
     config["solver"]["sections"] = {"NSEC": 1, "SECTION_TIMES": [0.0, 500.0], "SECTION_CONTINUITY": []}
     config["solver"]["USER_SOLUTION_TIMES"] = np.linspace(0.0, 500.0, 51).tolist()
